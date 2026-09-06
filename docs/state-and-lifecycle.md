@@ -42,11 +42,14 @@ armed/recording/processing -> idle capture error, tab closed, recording frame na
 ```
 
 - **idle** — nothing happening; the popup shows "Ready".
-- **armed** — every frame's element hook is primed to auto-capture the next media
-  element that plays; capture has not started yet. The popup shows "Armed —
-  waiting for audio" and a toolbar badge marks it. The next `play()` starts capture
-  in the page, and the winning frame reports `ARMED_STARTED`, moving the tab to
-  `recording`. Only the media-element strategy is armable.
+- **armed** — every frame's element hook is primed to auto-capture an eligible
+  media element; capture has not started yet. The popup shows "Armed —
+  waiting for audio" and a toolbar badge marks it. Playback and volume events
+  trigger capture when the element is unpaused, unmuted, has positive volume and
+  `readyState >= 2`; muted playback keeps the arm pending. These are element-state
+  checks, not audio-sample analysis or browser/OS mute detection. The winning
+  frame reports `ARMED_STARTED`, moving the tab to `recording`.
+  Only the media-element strategy is armable.
 - **recording** — a recorder is active in `activeFrame(tabId)`. The popup polls
   committed progress every two seconds and shows saved-through duration and bytes.
 - **processing** — stop was requested and pending chunk writes are draining, or

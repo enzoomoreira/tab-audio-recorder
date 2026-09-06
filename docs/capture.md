@@ -16,7 +16,7 @@ classes.
 
 ```
 startRecording(tabId)
-  1. findFrameWithMedia(tabId)              -> a frame that has played a media element?
+  1. findFrameWithMedia(tabId)              -> a frame with an eligible playing media element?
         yes -> START_CAPTURE                -> MediaElementRecorder / MediaElementHook
   2. findFrameWithStreamURL(tabId)          -> a sniffed audio stream URL?
         yes -> START_NETWORK_CAPTURE        -> NetworkRecorder
@@ -44,9 +44,10 @@ Audio can live in any frame, so capture is addressed per `frameId`, not per tab:
   and sorts them **top frame (0) first**, so the top document is preferred when
   several frames have media.
 - `findFrameWithMedia` sends `CHECK_MEDIA` to each frame and returns the first
-  that answers `{ playing: true }` — a media element _currently playing_. A
-  paused, previously-played element no longer qualifies, so the toggle arms (see
-  below) instead of capturing silence. Frames without our content script (e.g.
+  that answers `{ playing: true }` — an element with `paused === false`,
+  `muted === false`, `volume > 0`, and `readyState >= 2`. Paused, muted or
+  zero-volume elements do not qualify for immediate element capture. This checks
+  element state, not audio samples or the browser/OS mute state. Frames without our content script (e.g.
   `about:`, `chrome://`) simply throw and are skipped.
 - The chosen `frameId` is stored in `SessionState` (`activeFrame`) so `STOP_CAPTURE`
   later reaches the exact frame that is recording.
@@ -86,11 +87,15 @@ any page script runs. It is self-contained (no imports, no `browser.*`):
   closed shadow roots alike.
   A capturing `play` event listener also observes document media started through
   native controls or autoplay, which do not call the JavaScript wrapper.
-- **Picks the capture target** on `START`: a currently-playing element (video
-  preferred — it carries the audio we want), else the most recently played one.
-- **Arm + auto-start.** On `EL_ARM` the hook sets an armed flag; the very next
-  `play()` starts capture on _that_ element synchronously, inside the patched
-  `play()`, with **no background round-trip**, reducing capture startup delay.
+- **Picks the capture target** on `START`: rechecks the eligibility conditions
+  above, preferring a video, otherwise the most recently tracked eligible element.
+  There is no fallback to a paused or muted element if the earlier probe is stale.
+- **Arm + auto-start.** On `EL_ARM` the hook sets an armed flag. Tracked elements,
+  including detached ones, are observed through `playing` and `volumechange`;
+  document `play` events also cover native controls and autoplay. Capture starts
+  on the observed element only when it satisfies the same eligibility conditions,
+  with **no background round-trip**. Muted playback leaves the arm pending until
+  an eligible event, such as unmuting while playback continues.
   It reports the outcome with a spontaneous `EL_ARM_FIRED`, which
   the ISOLATED driver forwards to the background as `ARMED_STARTED`. `EL_DISARM`
   cancels a pending arm; `EL_ABORT` discards a capture a losing frame started in a
@@ -131,15 +136,15 @@ happen in the hook; this class just speaks a small `window.postMessage` protocol
 | `EL_PROBE`                                         | `EL_PROBE_RESULT { found, playing }`                         |
 | `EL_START { bitrate, captureId }`                  | `EL_STARTED { ok, error? }`                                  |
 | `EL_STOP`                                          | `EL_STOPPED { ok, captureId, chunkCount, mimeType, ... }`    |
-| `EL_ARM { bitrate, captureId }`                    | `EL_ARM_FIRED { ok, captureId, error? }` (on the next play)  |
+| `EL_ARM { bitrate, captureId }`                    | `EL_ARM_FIRED { ok, captureId, error? }` (on eligible playback)  |
 | `EL_CHUNK_ACK { captureId, sequence, ok, error? }` | `EL_CHUNK { captureId, sequence, blob, startedAt, endedAt }` |
 | `EL_DISARM` / `EL_ABORT`                           | — (no reply)                                                 |
 | (passive listen)                                   | `EL_ERROR { error }` (spontaneous mid-capture)               |
 
 - `probe()` (1s timeout) answers the `CHECK_MEDIA` frame check: has the page
-  played any capturable element (`found`), and is one playing right now
-  (`playing`)? `findFrameWithMedia` gates Strategy 1 on `playing`. If nothing is
-  playing, the strategy is skipped without error.
+  played any tracked element (`found`), and does one satisfy the playback
+  eligibility conditions (`playing`)? `findFrameWithMedia` gates Strategy 1 on
+  `playing`. If none qualifies, the strategy is skipped without error.
 - `arm()` / `disarm()` / `abort()` send `EL_ARM` / `EL_DISARM` / `EL_ABORT`; a
   passive listener turns the hook's spontaneous `EL_ARM_FIRED` into the recorder
   becoming active (success) or an `onArmFailed` callback (e.g. DRM).
