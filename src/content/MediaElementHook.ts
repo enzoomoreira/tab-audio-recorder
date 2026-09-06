@@ -21,8 +21,15 @@
   // (holding the references would also pin detached elements against GC).
   const MAX_TRACKED = 16;
   const tracked: HTMLMediaElement[] = [];
+  const observed = new WeakSet<HTMLMediaElement>();
 
   function remember(el: HTMLMediaElement): void {
+    if (!observed.has(el)) {
+      observed.add(el);
+      const onPlaybackChange = (): void => observePlayback(el);
+      el.addEventListener('playing', onPlaybackChange);
+      el.addEventListener('volumechange', onPlaybackChange);
+    }
     const at = tracked.indexOf(el);
     if (at !== -1) tracked.splice(at, 1);
     tracked.push(el);
@@ -31,7 +38,7 @@
 
   function observePlayback(el: HTMLMediaElement): void {
     remember(el);
-    if (armed) {
+    if (armed && isPlaying(el)) {
       armed = false;
       void handleArmedStart(el, armBitrate);
     }
@@ -47,9 +54,8 @@
   );
 
   // Patch play() before any page script runs (document_start guarantees this),
-  // so we observe the very first playback of every element. When armed, this is
-  // also the trigger point: capture starts synchronously here, with no round-trip
-  // to the background, reducing the delay before capture starts.
+  // so detached elements get listeners before playback starts. The playing and
+  // volumechange events trigger armed capture once playback is not muted.
   type PlayFn = (this: HTMLMediaElement) => Promise<void>;
   const OrigPlay = HTMLMediaElement.prototype.play as PlayFn;
   const wrappedPlay: PlayFn = function (this: HTMLMediaElement) {
@@ -63,16 +69,31 @@
   (HTMLMediaElement.prototype as unknown as { play: PlayFn }).play = wrappedPlay;
 
   function isPlaying(el: HTMLMediaElement): boolean {
-    return !el.paused && el.readyState >= 2; // HAVE_CURRENT_DATA
+    return !el.paused && !el.muted && el.volume > 0 && el.readyState >= 2;
+  }
+
+  function describeElement(el: HTMLMediaElement): Record<string, unknown> {
+    return {
+      tag: el.tagName,
+      connected: el.isConnected,
+      paused: el.paused,
+      ended: el.ended,
+      muted: el.muted,
+      volume: el.volume,
+      readyState: el.readyState,
+      currentTime: el.currentTime,
+      duration: el.duration,
+      loop: el.loop,
+      source: (el.currentSrc || el.src).slice(0, 160),
+    };
   }
 
   function pickElement(): HTMLMediaElement | null {
-    // Prefer something actually playing (video first -- it carries the audio we
-    // want, matching the old DOM-scan priority), else the most recently played.
+    // Recheck eligibility at capture time; a prior probe may now be stale.
     const playing = tracked.filter(isPlaying);
     const playingVideo = playing.find((e) => e.tagName === 'VIDEO');
     if (playingVideo) return playingVideo;
-    return playing.at(-1) ?? tracked.at(-1) ?? null;
+    return playing.at(-1) ?? null;
   }
 
   type WithCapture = { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream };
@@ -183,7 +204,7 @@
     capturedStream?.getTracks().forEach((track) => track.stop());
     capturedStream = null;
   }
-  // Arm state: when set, the next play() auto-captures that element.
+  // Arm state: capture when a tracked element starts playing without being muted.
   let armed = false;
   let armBitrate = 128_000;
 
@@ -207,6 +228,10 @@
     captureId = id;
     starting = true;
     const attempt = generation;
+    console.info(
+      '[TabAudioRec:MediaElementHook] Capture target',
+      JSON.stringify({ captureId: id, element: describeElement(el) }),
+    );
     try {
       const stream = captureFrom(el);
       capturedStream = stream;
@@ -236,6 +261,20 @@
       stoppedAt = 0;
       activeRecorder.onstop = () => {
         stoppedAt = Date.now();
+        console.info(
+          '[TabAudioRec:MediaElementHook] Recorder stopped before stop command',
+          JSON.stringify({
+            captureId,
+            elapsedMs: stoppedAt - startedAt,
+            chunkCount,
+            element: describeElement(el),
+            tracks: audioTracks.map((track) => ({
+              readyState: track.readyState,
+              muted: track.muted,
+              enabled: track.enabled,
+            })),
+          }),
+        );
         releaseStream();
       };
       activeRecorder.ondataavailable = (ev) => {
@@ -277,7 +316,7 @@
     reply({ type: 'EL_STARTED', captureId: id, ...(await beginCapture(el, bitrate, id)) });
   }
 
-  // Auto-start triggered from the patched play() while armed. Captures the exact
+  // Auto-start triggered by eligible playback while armed. Captures the exact
   // element that the user played (no pickElement heuristic needed). The reply is
   // spontaneous (not awaited by the ISOLATED driver), so it routes through the
   // EL_ARM_FIRED passive listener there.
@@ -374,6 +413,10 @@
     }
 
     if (data.type === 'EL_PROBE') {
+      console.info(
+        '[TabAudioRec:MediaElementHook] Media probe',
+        JSON.stringify(tracked.map(describeElement)),
+      );
       reply({
         type: 'EL_PROBE_RESULT',
         found: tracked.length > 0,
