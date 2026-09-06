@@ -69,16 +69,17 @@ export class MediaElementRecorder implements IRecorder {
   }
 
   /** What the page has played: any capturable element, and whether one is playing now. */
-  async probe(): Promise<{ found: boolean; playing: boolean }> {
+  async probe(): Promise<{ found: boolean; playing: boolean; playingSources: string[] }> {
     postToPage({ type: 'EL_PROBE' });
     try {
-      const reply = await waitForReply<{ found: boolean; playing: boolean }>(
-        'EL_PROBE_RESULT',
-        1000,
-      );
-      return { found: reply.found, playing: reply.playing };
+      const reply = await waitForReply<{
+        found: boolean;
+        playing: boolean;
+        playingSources: string[];
+      }>('EL_PROBE_RESULT', 1000);
+      return reply;
     } catch {
-      return { found: false, playing: false };
+      return { found: false, playing: false, playingSources: [] };
     }
   }
 

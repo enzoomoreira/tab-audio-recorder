@@ -343,7 +343,9 @@ export async function startRecording(tabId: number): Promise<ActionResult> {
       );
       return { ok: true };
     }
-    strategy2Error = netResult?.error ?? 'Network capture failed';
+    if (!netResult || (!netResult.ok && !netResult.armable)) {
+      strategy2Error = netResult?.error ?? 'Network capture failed';
+    }
   }
 
   // --- Strategy 3: Web Audio API hook ---

@@ -420,6 +420,7 @@
         type: 'EL_PROBE_RESULT',
         found: tracked.length > 0,
         playing: tracked.some(isPlaying),
+        playingSources: tracked.filter(isPlaying).map((el) => el.currentSrc),
       });
     } else if (data.type === 'EL_START') {
       void handleStart(data.bitrate ?? 128_000, data.captureId ?? '');

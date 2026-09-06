@@ -170,6 +170,15 @@ if (WIN.__tabAudioRecorderLoaded) {
     if (activeRecorder?.isRecording()) {
       return { ok: false, error: 'Already recording' };
     }
+    const media = await new MediaElementRecorder().probe();
+    if (!media.playingSources.includes(url)) {
+      logger.debug('Ignoring network candidate without matching playback', { captureId, url });
+      return {
+        ok: false,
+        armable: true,
+        error: 'Detected URL is not the source of a currently playing media element',
+      };
+    }
     try {
       const rec = new NetworkRecorder();
       await rec.start(url, captureId);

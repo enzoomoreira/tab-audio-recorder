@@ -163,8 +163,9 @@ happen in the hook; this class just speaks a small `window.postMessage` protocol
 
 ## Strategy 2: Network stream (fetch)
 
-Used when there is no media element but the page is pulling a discrete audio
-stream over the network (typical of web radios).
+Only eligible when the cached URL exactly matches `currentSrc` of a tracked
+media element currently playing with sound enabled in the same frame. A fetched
+or preloaded audio resource alone is not evidence of playback.
 
 ### Detection (`src/background/index.ts`)
 
@@ -176,7 +177,11 @@ continuously in the background, so by the time the user clicks Record the URL is
 usually already cached.
 
 `findFrameWithStreamURL` then prefers the top frame's cached URL, falling back to
-the first frame that has one.
+the first frame that has one. Before fetching it, the content script probes the
+page hook again and checks its `playingSources`. A nonmatching candidate is
+skipped without error; the orchestrator continues to Web Audio and can arm if
+there is no eligible output. DOM capture still takes priority. Sources without
+a matching media element are not automatically fetched.
 
 ### NetworkRecorder (`src/content/NetworkRecorder.ts`)
 
