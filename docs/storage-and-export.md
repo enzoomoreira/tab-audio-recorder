@@ -217,6 +217,9 @@ cached URLs on `pagehide` and when a recording is deleted. See the player's
 lazy-load notes inline in `AudioPlayer.ts`.
 Pending blob loads are invalidated when a player is destroyed, and failed loads
 can be retried. The list discards outdated responses after a newer filter request.
+Only one recording plays at a time within the view. Selecting another player
+pauses the previous one without resetting its position. The latest selection
+also takes precedence over earlier blob loads that finish afterward.
 The visible recordings section refreshes every two seconds and on focus,
 visibility or section changes. Existing cards keep their player instances when
 their metadata is unchanged, so refreshes do not restart playback; changed capture
