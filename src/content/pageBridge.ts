@@ -5,29 +5,56 @@
 // posting to the page, awaiting a typed reply, and subscribing to spontaneous
 // messages -- lives here once instead of being copied into each driver.
 
+import { createLogger, isVerbose } from '../shared/Logger';
+
+const logger = createLogger('PageBridge');
+
 export const TAG = 'tab-audio-recorder';
 export const TAG_PAGE = 'tab-audio-recorder-page';
 
 /** Send a tagged message to the MAIN-world hook. Tags route messages; they do not authenticate them. */
 export function postToPage(payload: Record<string, unknown>): void {
-  window.postMessage({ source: TAG, ...payload }, window.location.origin);
+  if (!String(payload.type).endsWith('CHUNK_ACK')) {
+    logger.debug('Page command', { type: payload.type, captureId: payload.captureId });
+  }
+  window.postMessage(
+    { source: TAG, ...payload, verboseLogging: isVerbose() },
+    window.location.origin,
+  );
 }
 
 /** Resolve with the next MAIN-world reply of the given `type`, or reject on timeout. */
 export function waitForReply<T>(type: string, timeoutMs = 10_000, captureId?: string): Promise<T> {
   return new Promise((resolve, reject) => {
+    const startedAt = performance.now();
     const timer = window.setTimeout(() => {
       window.removeEventListener('message', handler);
+      logger.warn('Page reply timed out', { type, captureId, timeoutMs });
       reject(new Error(`Page hook did not respond within ${timeoutMs}ms`));
     }, timeoutMs);
 
     const handler = (event: MessageEvent): void => {
       if (event.source !== window) return;
-      const data = event.data as { source?: string; type?: string; captureId?: string } | null;
+      const data = event.data as
+        | ({ source?: string; type?: string; captureId?: string } & Record<string, unknown>)
+        | null;
       if (!data || data.source !== TAG_PAGE || data.type !== type) return;
       if (captureId !== undefined && data.captureId !== captureId) return;
       window.clearTimeout(timer);
       window.removeEventListener('message', handler);
+      logger.debug('Page reply', {
+        type,
+        captureId: data.captureId,
+        ok: data.ok,
+        error: data.error,
+        found: data.found,
+        playing: data.playing,
+        hasContexts: data.hasContexts,
+        chunkCount: data.chunkCount,
+        mimeType: data.mimeType,
+        durationMs: data.durationMs,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      });
       resolve(data as unknown as T);
     };
 

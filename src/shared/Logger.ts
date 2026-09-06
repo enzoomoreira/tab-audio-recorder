@@ -9,6 +9,10 @@ export function setVerbose(enabled: boolean): void {
   verboseEnabled = enabled;
 }
 
+export function isVerbose(): boolean {
+  return verboseEnabled;
+}
+
 // E2E-only in-context log buffer. The Selenium suite reads the background's copy
 // via the TEST_GET_LOGS bridge so a failing test can show *why* (which strategy,
 // what error). `__TEST_BRIDGE__` is false in production, so this whole buffer is

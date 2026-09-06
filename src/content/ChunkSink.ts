@@ -1,5 +1,8 @@
 import { onPageMessage, postToPage } from './pageBridge';
 import type { ActionResult } from '../types';
+import { createLogger } from '../shared/Logger';
+
+const logger = createLogger('ChunkSink');
 
 const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const MAX_PENDING_CHUNKS = 16;
@@ -11,6 +14,7 @@ export class ChunkSink {
   private pendingBytes = 0;
   private pendingCount = 0;
   private nextSequence = 0;
+  private totalBytes = 0;
   private failure: Error | null = null;
   private disposed = false;
   private removeListener: (() => void) | null = null;
@@ -51,6 +55,14 @@ export class ChunkSink {
           }),
         ]);
         if (!result?.ok) throw new Error(result?.error ?? 'Recording chunk could not be saved');
+        this.totalBytes += blob.size;
+        if (sequence === 0) {
+          logger.debug('First chunk committed', {
+            captureId: this.captureId,
+            bytes: blob.size,
+            elapsedMs: endedAt - startedAt,
+          });
+        }
       } finally {
         clearTimeout(timer);
       }
@@ -58,6 +70,13 @@ export class ChunkSink {
     this.tail = write
       .catch((error: unknown): void => {
         this.failure = error instanceof Error ? error : new Error(String(error));
+        logger.error('Chunk storage failed', {
+          captureId: this.captureId,
+          sequence,
+          pendingCount: this.pendingCount,
+          pendingBytes: this.pendingBytes,
+          error: this.failure.message,
+        });
       })
       .finally((): void => {
         this.pendingCount--;
@@ -100,6 +119,11 @@ export class ChunkSink {
     await this.tail;
     if (this.failure) throw this.failure;
     if (this.nextSequence !== expectedCount) throw new Error('Recording chunk count mismatch');
+    logger.debug('Chunks committed', {
+      captureId: this.captureId,
+      chunkCount: this.nextSequence,
+      totalBytes: this.totalBytes,
+    });
   }
 
   dispose(): void {

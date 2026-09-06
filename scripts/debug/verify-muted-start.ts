@@ -37,6 +37,9 @@ try {
       const done = arguments[arguments.length - 1];
       (async () => {
         const replies = [], chunks = [];
+        const diagnostics = [];
+        let verboseLogging = false;
+        console.debug = (...args) => diagnostics.push(args);
         window.addEventListener('message', event => {
           const data = event.data;
           if (data.source !== 'tab-audio-recorder-page') return;
@@ -47,7 +50,7 @@ try {
           }
         });
         function post(type, extra = {}) {
-          window.postMessage({source:'tab-audio-recorder',type,captureId:'muted-repro',...extra},location.origin);
+          window.postMessage({source:'tab-audio-recorder',type,captureId:'muted-repro',verboseLogging,...extra},location.origin);
         }
         function reply(type) {
           return new Promise(resolve => {
@@ -68,6 +71,11 @@ try {
         el.src = window.sineWavUrl(8); el.muted = true;
         await el.play();
         const mutedProbe = await probe();
+        const quietCount = diagnostics.length;
+        verboseLogging = true; await probe();
+        const verboseCount = diagnostics.length;
+        verboseLogging = false; await probe();
+        const quietAgainCount = diagnostics.length;
         post('EL_ARM'); await probe();
         await new Promise(resolve => setTimeout(resolve,300));
         const firedWhileMuted = replies.some(r => r.type === 'EL_ARM_FIRED');
@@ -92,11 +100,14 @@ try {
         el.volume = 0; await el.play();
         const zeroVolumeProbe = await probe();
         el.pause();
-        return {mutedProbe,firedWhileMuted,start,stop,decodedDuration:decoded.duration,peak,detachedStart,zeroVolumeProbe};
+        return {mutedProbe,firedWhileMuted,start,stop,decodedDuration:decoded.duration,peak,detachedStart,zeroVolumeProbe,quietCount,verboseCount,quietAgainCount};
       })().then(done,error => done({error:String(error)}));
     `),
   );
   assert.equal(result.error, undefined);
+  assert.equal(result.quietCount, 0);
+  assert.ok((result.verboseCount as number) > 0);
+  assert.equal(result.quietAgainCount, result.verboseCount);
   assert.equal((result.mutedProbe as { playing: boolean }).playing, false);
   assert.equal(result.firedWhileMuted, false);
   assert.equal((result.start as { ok: boolean }).ok, true);

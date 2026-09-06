@@ -42,7 +42,7 @@ export class MediaElementRecorder implements IRecorder {
   }
 
   // Listens for the spontaneous EL_ARM_FIRED the hook sends when an armed
-  // element plays. On success the recorder transitions to recording (and an
+  // element becomes eligible for capture. On success it transitions to recording (and an
   // error listener is installed, mirroring start()); on failure it reports back.
   private installArmListener(): void {
     this.disposeArmListener = onPageMessage<{ ok?: boolean; error?: string; captureId: string }>(
@@ -82,7 +82,7 @@ export class MediaElementRecorder implements IRecorder {
     }
   }
 
-  /** Arm the hook to auto-capture the next media element that plays. */
+  /** Arm the hook to capture when a media element starts eligible playback. */
   arm(bitrate: number, captureId: string): void {
     this.sink?.dispose();
     this.sink = new ChunkSink(captureId);

@@ -11,6 +11,12 @@
 (() => {
   const TAG = 'tab-audio-recorder';
   const TAG_PAGE = 'tab-audio-recorder-page';
+  let verboseLogging = false;
+
+  function debug(message: string, details: unknown): void {
+    if (verboseLogging)
+      console.debug(`[TabAudioRec:MediaElementHook] ${message}`, JSON.stringify(details));
+  }
 
   type Flag = { __tabAudioRecorderMediaHookLoaded?: boolean };
   if ((window as unknown as Flag).__tabAudioRecorderMediaHookLoaded) return;
@@ -228,10 +234,7 @@
     captureId = id;
     starting = true;
     const attempt = generation;
-    console.info(
-      '[TabAudioRec:MediaElementHook] Capture target',
-      JSON.stringify({ captureId: id, element: describeElement(el) }),
-    );
+    debug('Capture target', { captureId: id, element: describeElement(el) });
     try {
       const stream = captureFrom(el);
       capturedStream = stream;
@@ -261,20 +264,17 @@
       stoppedAt = 0;
       activeRecorder.onstop = () => {
         stoppedAt = Date.now();
-        console.info(
-          '[TabAudioRec:MediaElementHook] Recorder stopped before stop command',
-          JSON.stringify({
-            captureId,
-            elapsedMs: stoppedAt - startedAt,
-            chunkCount,
-            element: describeElement(el),
-            tracks: audioTracks.map((track) => ({
-              readyState: track.readyState,
-              muted: track.muted,
-              enabled: track.enabled,
-            })),
-          }),
-        );
+        debug('Recorder stopped before stop command', {
+          captureId,
+          elapsedMs: stoppedAt - startedAt,
+          chunkCount,
+          element: describeElement(el),
+          tracks: audioTracks.map((track) => ({
+            readyState: track.readyState,
+            muted: track.muted,
+            enabled: track.enabled,
+          })),
+        });
         releaseStream();
       };
       activeRecorder.ondataavailable = (ev) => {
@@ -394,8 +394,10 @@
       sequence?: number;
       ok?: boolean;
       error?: string;
+      verboseLogging?: boolean;
     } | null;
     if (!data || data.source !== TAG) return;
+    if (typeof data.verboseLogging === 'boolean') verboseLogging = data.verboseLogging;
     if (
       ['EL_STOP', 'EL_ABORT', 'EL_DISARM'].includes(data.type ?? '') &&
       data.captureId !== captureId
@@ -413,10 +415,7 @@
     }
 
     if (data.type === 'EL_PROBE') {
-      console.info(
-        '[TabAudioRec:MediaElementHook] Media probe',
-        JSON.stringify(tracked.map(describeElement)),
-      );
+      debug('Media probe', tracked.map(describeElement));
       reply({
         type: 'EL_PROBE_RESULT',
         found: tracked.length > 0,

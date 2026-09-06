@@ -5,6 +5,12 @@
 (() => {
   const TAG = 'tab-audio-recorder';
   const TAG_PAGE = 'tab-audio-recorder-page';
+  let verboseLogging = false;
+
+  function debug(message: string, details: unknown): void {
+    if (verboseLogging)
+      console.debug(`[TabAudioRec:AudioContextHook] ${message}`, JSON.stringify(details));
+  }
 
   type Flag = { __tabAudioRecorderHookLoaded?: boolean };
   if ((window as unknown as Flag).__tabAudioRecorderHookLoaded) return;
@@ -188,6 +194,15 @@
     );
   }
 
+  function describeContext(ctx: AudioContext): Record<string, unknown> {
+    return {
+      state: ctx.state,
+      currentTime: ctx.currentTime,
+      sampleRate: ctx.sampleRate,
+      outputConnections: connectionCounts.get(ctx) ?? 0,
+    };
+  }
+
   function pickMimeType(): string {
     const candidates = [
       'audio/webm;codecs=opus',
@@ -215,8 +230,10 @@
       sequence?: number;
       ok?: boolean;
       error?: string;
+      verboseLogging?: boolean;
     } | null;
     if (!data || data.source !== TAG) return;
+    if (typeof data.verboseLogging === 'boolean') verboseLogging = data.verboseLogging;
     if (['STOP', 'ABORT'].includes(data.type ?? '') && data.captureId !== captureId) return;
     if (data.type === 'CHUNK_ACK') {
       if (data.captureId !== captureId || data.sequence === undefined) return;
@@ -230,7 +247,12 @@
     }
 
     if (data.type === 'PROBE') {
-      reply({ type: 'PROBE_RESULT', hasContexts: connectedContexts().length > 0 });
+      const eligible = connectedContexts();
+      debug('Context probe', {
+        contexts: [...allContexts].map(describeContext),
+        eligibleCount: eligible.length,
+      });
+      reply({ type: 'PROBE_RESULT', hasContexts: eligible.length > 0 });
       return;
     }
 
@@ -272,6 +294,7 @@
         return;
       }
       try {
+        debug('Capture target', { captureId: data.captureId, context: describeContext(ctx) });
         const tap = getTap(ctx);
         mimeType = pickMimeType();
         const opts: MediaRecorderOptions = { audioBitsPerSecond: data.bitrate ?? 128_000 };
@@ -285,6 +308,12 @@
         stoppedAt = 0;
         activeRecorder.onstop = () => {
           stoppedAt = Date.now();
+          debug('Recorder stopped before stop command', {
+            captureId,
+            elapsedMs: stoppedAt - startedAt,
+            chunkCount,
+            context: describeContext(ctx),
+          });
         };
         activeRecorder.ondataavailable = (ev) => {
           emitChunk(ev.data);

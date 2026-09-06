@@ -1,7 +1,9 @@
 import { MediaElementRecorder } from './MediaElementRecorder';
 import { NetworkRecorder } from './NetworkRecorder';
 import { WebAudioRecorder } from './WebAudioRecorder';
-import { createLogger } from '../shared/Logger';
+import { createLogger, setVerbose } from '../shared/Logger';
+import { getSettings, onSettingsChanged } from '../shared/Settings';
+import { postToPage } from './pageBridge';
 import type { BgToContentMessage, IRecorder, ActionResult } from '../types';
 
 const logger = createLogger('Content');
@@ -13,9 +15,20 @@ if (WIN.__tabAudioRecorderLoaded) {
 } else {
   WIN.__tabAudioRecorderLoaded = true;
 
+  function applyLogging(enabled: boolean): void {
+    setVerbose(enabled);
+    postToPage({ type: 'SET_LOGGING' });
+    logger.debug('Verbose logging enabled', { origin: location.origin });
+  }
+
+  const loggingReady = getSettings().then((settings): void => {
+    applyLogging(settings.verboseLogging);
+  });
+  onSettingsChanged((settings): void => applyLogging(settings.verboseLogging));
+
   let activeRecorder: IRecorder | null = null;
   let activeCaptureId: string | null = null;
-  // A media-element recorder waiting for the next play() to auto-start. Distinct
+  // A media-element recorder waiting for eligible playback to auto-start. Distinct
   // from activeRecorder: it is not yet recording, only armed. Promoted to
   // activeRecorder once it fires.
   let armedRecorder: MediaElementRecorder | null = null;
@@ -37,64 +50,72 @@ if (WIN.__tabAudioRecorderLoaded) {
     };
   }
 
-  browser.runtime.onMessage.addListener(
-    (message: BgToContentMessage): Promise<unknown> | undefined => {
-      if (message.type === 'CHECK_MEDIA') {
-        return new MediaElementRecorder()
-          .probe()
-          .then((r) => ({ found: r.found, playing: r.playing }));
-      }
+  browser.runtime.onMessage.addListener(async (message: BgToContentMessage): Promise<unknown> => {
+    await loggingReady;
+    logger.debug('Capture command', {
+      type: message.type,
+      captureId:
+        'payload' in message && 'captureId' in message.payload
+          ? message.payload.captureId
+          : undefined,
+      activeCaptureId,
+      armedCaptureId,
+    });
+    if (message.type === 'CHECK_MEDIA') {
+      return new MediaElementRecorder()
+        .probe()
+        .then((r) => ({ found: r.found, playing: r.playing }));
+    }
 
-      if (message.type === 'START_CAPTURE') {
-        return handleStartDOM(message.payload.bitrate, message.payload.captureId);
-      }
+    if (message.type === 'START_CAPTURE') {
+      return handleStartDOM(message.payload.bitrate, message.payload.captureId);
+    }
 
-      if (message.type === 'START_NETWORK_CAPTURE') {
-        return handleStartNetwork(message.payload.url, message.payload.captureId);
-      }
+    if (message.type === 'START_NETWORK_CAPTURE') {
+      return handleStartNetwork(message.payload.url, message.payload.captureId);
+    }
 
-      if (message.type === 'START_WEBAUDIO_CAPTURE') {
-        return handleStartWebAudio(message.payload.bitrate, message.payload.captureId);
-      }
+    if (message.type === 'START_WEBAUDIO_CAPTURE') {
+      return handleStartWebAudio(message.payload.bitrate, message.payload.captureId);
+    }
 
-      if (message.type === 'STOP_CAPTURE') {
-        if (message.payload.captureId !== activeCaptureId)
-          return Promise.resolve({ ok: false, error: 'Recording session is no longer active.' });
-        return handleStop();
-      }
+    if (message.type === 'STOP_CAPTURE') {
+      if (message.payload.captureId !== activeCaptureId)
+        return Promise.resolve({ ok: false, error: 'Recording session is no longer active.' });
+      return handleStop();
+    }
 
-      if (message.type === 'ARM_CAPTURE') {
-        return Promise.resolve(handleArm(message.payload.bitrate, message.payload.captureId));
-      }
+    if (message.type === 'ARM_CAPTURE') {
+      return Promise.resolve(handleArm(message.payload.bitrate, message.payload.captureId));
+    }
 
-      if (message.type === 'DISARM_CAPTURE') {
-        if (message.payload.captureId !== armedCaptureId) return Promise.resolve({ ok: true });
+    if (message.type === 'DISARM_CAPTURE') {
+      if (message.payload.captureId !== armedCaptureId) return Promise.resolve({ ok: true });
+      armedRecorder?.disarm();
+      armedRecorder = null;
+      armedCaptureId = null;
+      return Promise.resolve({ ok: true });
+    }
+
+    if (message.type === 'ABORT_CAPTURE') {
+      if (
+        message.payload.captureId === activeCaptureId &&
+        activeRecorder instanceof MediaElementRecorder
+      ) {
+        activeRecorder.abort();
+        activeRecorder = null;
+        activeCaptureId = null;
+      }
+      if (message.payload.captureId === armedCaptureId) {
         armedRecorder?.disarm();
         armedRecorder = null;
         armedCaptureId = null;
-        return Promise.resolve({ ok: true });
       }
+      return Promise.resolve({ ok: true });
+    }
 
-      if (message.type === 'ABORT_CAPTURE') {
-        if (
-          message.payload.captureId === activeCaptureId &&
-          activeRecorder instanceof MediaElementRecorder
-        ) {
-          activeRecorder.abort();
-          activeRecorder = null;
-          activeCaptureId = null;
-        }
-        if (message.payload.captureId === armedCaptureId) {
-          armedRecorder?.disarm();
-          armedRecorder = null;
-          armedCaptureId = null;
-        }
-        return Promise.resolve({ ok: true });
-      }
-
-      return undefined;
-    },
-  );
+    return undefined;
+  });
 
   async function handleStartDOM(bitrate: number, captureId: string): Promise<ActionResult> {
     if (activeRecorder?.isRecording()) {
@@ -115,7 +136,7 @@ if (WIN.__tabAudioRecorderLoaded) {
   }
 
   // Arms a media-element recorder. Capture does not start now -- the MAIN-world
-  // hook starts it synchronously on the next play() and signals back via
+  // hook starts it when playback becomes eligible and signals back via
   // onArmFired, at which point the recorder becomes the active one and the
   // background is told to flip the tab to 'recording'.
   function handleArm(bitrate: number, captureId: string): ActionResult {
@@ -197,6 +218,7 @@ if (WIN.__tabAudioRecorderLoaded) {
     const recorder = activeRecorder;
     try {
       const result = await recorder.stop();
+      logger.debug('Capture completed', result);
       if (activeRecorder === recorder) {
         activeRecorder = null;
         activeCaptureId = null;

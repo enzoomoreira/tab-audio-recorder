@@ -171,7 +171,16 @@ HTML strings.
 - **Untrusted input stays typed as the closed union.** The background treats
   inbound messages as `InboundMessage` and never trusts a payload before narrowing.
 - **Logging** goes through `createLogger(tag)`; `debug` is gated behind the
-  `verboseLogging` setting, `info`/`warn`/`error` always print.
+  `verboseLogging` setting, `info`/`warn`/`error` always print. The content script
+  loads this setting before handling capture commands and synchronizes changes
+  with both MAIN-world hooks without reloading the page. Enable verbose logging
+  in Settings, show debug messages in Firefox's Browser Console, and filter by
+  `TabAudioRec`. If content messages are missing, enable the console's
+  multiprocess mode (needed in the reported Firefox reproduction).
+  Diagnostics include media eligibility and capture targets, Web Audio context
+  state, capture IDs, command reply latency, recording duration, and committed
+  chunk counts/bytes. Chunk storage logs only the first commit and final summary;
+  audio payloads are not logged.
 
 ## Change recipes
 
