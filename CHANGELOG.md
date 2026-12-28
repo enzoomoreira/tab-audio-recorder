@@ -43,7 +43,8 @@
 
 ### Added
 
-- 320 kbps audio bitrate, for captures and MP3 export.
+- 320 and 510 kbps audio bitrates. 510 is the most Opus can carry in Firefox; MP3
+  export stays at 320, the limit of that format.
 
 ## [2026-09-06 10:40]
 
