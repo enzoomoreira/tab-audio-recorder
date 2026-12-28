@@ -148,9 +148,10 @@ the user's template string.
 
 - **Variables:** `{host}`, `{title}`, `{date}` (YYYY-MM-DD), `{time}` (HH-MM-SS),
   `{timestamp}` (epoch ms). Default template: `{host}_{date}_{time}`.
-- Each substituted value is sanitized (filesystem-invalid chars -> `_`), the full
+- Each substituted value is sanitized (filesystem-invalid and control chars ->
+  `_`, any Unicode space -> a plain one, invisible format chars removed), the full
   basename is truncated to 200 chars, leading dots and trailing dots/spaces are
-  removed, and the format's extension is appended.
+  removed, a reserved Windows name gets a `_` prefix, and the format's extension is appended.
 - Falls back to `recording.<ext>` if substitution yields an empty string.
 - `validateTemplate` is used by the settings UI to reject an empty template or
   one with no recognized variable (the live preview shows the result).

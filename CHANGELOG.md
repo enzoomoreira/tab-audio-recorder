@@ -25,6 +25,9 @@
 - Media is now found when it autoplays outside the document or inside a shadow
   root, plays in an `about:`, `data:` or `blob:` iframe, or keeps playing while the
   page creates many other players.
+- Exports no longer fail when `{title}` contains characters Firefox refuses in a
+  filename (joined emoji, non-breaking spaces, text direction marks, control
+  characters), is a reserved Windows name, or is cut in the middle of an emoji.
 
 ### Removed
 

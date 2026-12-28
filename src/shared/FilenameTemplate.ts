@@ -3,7 +3,11 @@ import type { RecordingMetadata } from '../types';
 export const TEMPLATE_VARIABLES = ['host', 'title', 'date', 'time', 'timestamp'] as const;
 type TemplateVar = (typeof TEMPLATE_VARIABLES)[number];
 
-const FILESYSTEM_INVALID = /[/\\:*?"<>|\r\n\t]/g;
+const FILESYSTEM_INVALID = /[/\\:*?"<>|\p{Cc}]/gu;
+// The downloads API refuses these: format characters, halves of a cut emoji...
+const INVISIBLE = /[\p{Cf}\p{Cs}]/gu;
+// ...and names Windows reserves for devices, with or without an extension.
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|clock\$|com\d|lpt\d)(?=\.|$)/i;
 const MAX_BASENAME_LEN = 200;
 
 function pad2(n: number): string {
@@ -21,7 +25,7 @@ function formatTime(ts: number): string {
 }
 
 function sanitize(s: string): string {
-  return s.replace(FILESYSTEM_INVALID, '_').trim();
+  return s.replace(FILESYSTEM_INVALID, '_').replace(/\p{Z}/gu, ' ').replace(INVISIBLE, '').trim();
 }
 
 const RESOLVERS: Record<TemplateVar, (m: RecordingMetadata) => string> = {
@@ -50,9 +54,9 @@ export function applyTemplate(
     const fn = RESOLVERS[varName as TemplateVar];
     return sanitize(fn(meta));
   });
-  const sanitized = sanitize(body)
-    .slice(0, MAX_BASENAME_LEN)
-    .replace(/^\.+|[. ]+$/g, '');
+  const sanitized = sanitize(body.slice(0, MAX_BASENAME_LEN))
+    .replace(/^\.+|[. ]+$/g, '')
+    .replace(WINDOWS_RESERVED, '_$&');
   return `${sanitized || 'recording'}.${extension}`;
 }
 
