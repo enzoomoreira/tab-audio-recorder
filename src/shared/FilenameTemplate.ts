@@ -8,7 +8,8 @@ const FILESYSTEM_INVALID = /[/\\:*?"<>|\p{Cc}]/gu;
 const INVISIBLE = /[\p{Cf}\p{Cs}]/gu;
 // ...and names Windows reserves for devices, with or without an extension.
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|clock\$|com\d|lpt\d)(?=\.|$)/i;
-const MAX_BASENAME_LEN = 200;
+// Firefox on Windows fails above about 254 characters for the whole path.
+const MAX_BASENAME_LEN = 150;
 
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');
@@ -39,7 +40,7 @@ const RESOLVERS: Record<TemplateVar, (m: RecordingMetadata) => string> = {
 /**
  * Renders a filename from a template like "{host}_{date}_{time}" using the
  * recording's metadata. Each variable value is sanitized for filesystem
- * safety, the full basename is truncated to 200 chars, and the given export
+ * safety, the full basename is truncated to 150 chars, and the given export
  * extension is appended. Returns "recording.<ext>" as a fallback if
  * substitution produces an empty string.
  */

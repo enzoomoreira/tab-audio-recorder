@@ -34,6 +34,8 @@
   right after it starts.
 - Media that was already playing when the extension was installed or updated is
   recorded without having to restart playback.
+- Exports with very long titles no longer exceed the path length Windows accepts:
+  names are cut at 150 characters instead of 200.
 
 ### Removed
 

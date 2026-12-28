@@ -67,7 +67,7 @@ describe('applyTemplate', () => {
     ['reserved Windows name', 'CON', '_CON'],
     ['reserved name with a suffix', 'nul.live', '_nul.live'],
     ['name that only starts like a reserved one', 'Concert', 'Concert'],
-    ['emoji across the length limit', 'x'.repeat(199) + '\u{1F3B5}', 'x'.repeat(199)],
+    ['emoji across the length limit', 'x'.repeat(149) + '\u{1F3B5}', 'x'.repeat(149)],
   ])('produces a name the downloads API accepts: %s', (_, sourceTitle, expected) => {
     expect(applyTemplate('{title}', meta({ sourceTitle }), 'wav')).toBe(`${expected}.wav`);
   });
@@ -77,11 +77,10 @@ describe('applyTemplate', () => {
     expect(applyTemplate('x', meta(), 'mp3')).toMatch(/\.mp3$/);
   });
 
-  it('truncates basenames longer than 200 chars', () => {
+  it('truncates basenames longer than 150 chars', () => {
     const longTitle = 'a'.repeat(500);
     const result = applyTemplate('{title}', meta({ sourceTitle: longTitle }), 'wav');
-    // 200 chars + ".wav"
-    expect(result.length).toBe(200 + '.wav'.length);
+    expect(result.length).toBe(150 + '.wav'.length);
   });
 
   it('falls back to "recording" when substitution yields empty', () => {
