@@ -28,6 +28,8 @@
 - Exports no longer fail when `{title}` contains characters Firefox refuses in a
   filename (joined emoji, non-breaking spaces, text direction marks, control
   characters), is a reserved Windows name, or is cut in the middle of an emoji.
+- The site filter in the recordings manager matches part of the address while
+  typing, instead of only the exact, complete host.
 
 ### Removed
 

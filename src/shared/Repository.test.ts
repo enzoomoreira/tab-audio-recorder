@@ -96,6 +96,12 @@ describe('IndexedDBRepository', () => {
     expect(filtered[0]?.id).toBe('b');
   });
 
+  it('list filters by part of the host, ignoring case', async () => {
+    await persistRecording(repo, 'a', { sourceHost: 'www.example.com' });
+    await persistRecording(repo, 'b', { sourceHost: 'other.com' });
+    expect((await repo.list({ host: 'Exam' })).map((r) => r.id)).toEqual(['a']);
+  });
+
   it('list filters by dateFrom and dateTo', async () => {
     await persistRecording(repo, 'a', { startedAt: 100 });
     await persistRecording(repo, 'b', { startedAt: 200 });

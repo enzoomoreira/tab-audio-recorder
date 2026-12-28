@@ -217,7 +217,8 @@ export class IndexedDBRepository implements IRepository {
     rows = rows.filter((metadata) => metadata.status !== 'recording' || metadata.sizeBytes > 0);
 
     if (filter?.host) {
-      rows = rows.filter((r) => r.sourceHost === filter.host);
+      const host = filter.host.toLowerCase();
+      rows = rows.filter((r) => r.sourceHost.includes(host));
     }
     if (filter?.dateFrom != null) {
       rows = rows.filter((r) => r.startedAt >= filter.dateFrom!);

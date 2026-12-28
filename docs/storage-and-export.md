@@ -85,7 +85,7 @@ Original export avoids the much larger full-audio PCM decode.
 | `deleteById(id)`          | Removes metadata, existing blob and chunks atomically                             |
 
 `list` reads all metadata via `getAll()`, then applies the `RecordingFilter`
-(`host`, `dateFrom`, `dateTo`) and `SortOptions` (`field` x `direction`,
+(`host`, matched as a substring, `dateFrom`, `dateTo`) and `SortOptions` (`field` x `direction`,
 defaulting to `startedAt desc`) in JavaScript. This is fine for the expected
 volume; if the dataset grew large, the `startedAt` index would be the place to
 push sorting into IndexedDB.
