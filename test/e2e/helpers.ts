@@ -1,4 +1,4 @@
-import type { WebDriver } from 'selenium-webdriver';
+import { By, until, type WebDriver } from 'selenium-webdriver';
 import { writeFileSync, mkdirSync } from 'fs';
 import { resolve } from 'path';
 import { extensionBaseUrl } from './fixture';
@@ -74,6 +74,31 @@ export interface RecordingAnalysis {
   decodedSec: number;
   /** Dominant frequency of each full second, rounded to 10 Hz; 0 for silence. */
   tones: number[];
+}
+
+/** Play the newest recording in the manager, drag its seek bar and read where it lands. */
+export async function seekInManager(
+  driver: WebDriver,
+  fraction: number,
+): Promise<{ before: string; after: string }> {
+  await driver.get(`${await extensionBaseUrl(driver)}/app/index.html#recordings`);
+  const button = await driver.wait(until.elementLocated(By.css('.player__btn')), 5000);
+  await button.click();
+  await new Promise((r) => setTimeout(r, 1000));
+  return driver.executeScript(
+    `return (async () => {
+      const bar = document.querySelector('.player__scrubber');
+      const time = document.querySelector('.player__time');
+      const before = time.textContent;
+      bar.dispatchEvent(new MouseEvent('mousedown'));
+      bar.value = String(1000 * arguments[0]);
+      bar.dispatchEvent(new Event('input'));
+      bar.dispatchEvent(new Event('change'));
+      await new Promise((r) => setTimeout(r, 1000));
+      return { before, after: time.textContent };
+    })();`,
+    fraction,
+  );
 }
 
 /** Decode the newest saved recording and describe what can be heard in it. */

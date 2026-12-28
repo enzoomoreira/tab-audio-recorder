@@ -8,6 +8,7 @@ import {
   startRecording,
   stopRecording,
   analyzeRecording,
+  seekInManager,
   clearRecordings,
   dumpDiagnostics,
 } from './helpers';
@@ -67,6 +68,16 @@ describe('E2E playback changes', () => {
     expect(result?.tones).not.toContain(0);
     expect(result?.tones).toContain(880);
     expect(Math.abs(result!.durationMs / 1000 - result!.decodedSec)).toBeLessThan(0.5);
+  }, 60_000);
+
+  it('seeks forward in the recordings manager while playing', async () => {
+    await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);
+    await startRecording(ctx.driver);
+    await sleep(8000);
+    await stopRecording(ctx.driver);
+    const { before, after } = await seekInManager(ctx.driver, 0.6);
+    expect(before).toMatch(/^0:0[01] \/ 0:0[78]$/);
+    expect(after).toMatch(/^0:0[56] /);
   }, 60_000);
 
   it('records media served by another site without CORS', async () => {

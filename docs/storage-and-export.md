@@ -192,7 +192,10 @@ duration, with actions disabled while a capture is active.
 
 Only committed bytes are available. Individual MediaRecorder chunks and interrupted
 prefixes are not guaranteed playable; this implementation preserves bytes but does
-not repair/remux containers. Interrupted recordings always export their original
+not repair/remux containers. The one exception is the WebM duration, which
+Firefox leaves at zero: `withDuration` (`src/shared/webmDuration.ts`) fills that
+field in place whenever a recording is read, so players can seek. The stored
+chunks are not modified. Interrupted recordings always export their original
 bytes regardless of the format setting, retaining data for external repair.
 Storage quota, browser-data removal, disk failure and abrupt
 crashes remain limits; transaction acknowledgment is not a universal crash-recovery

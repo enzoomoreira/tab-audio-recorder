@@ -11,6 +11,9 @@
 - Audio served by another site without CORS is now recorded. The background
   replays the source muted, in step with the page, and records that copy. The
   previous network strategy was never reached in this case.
+- The recordings player can seek while playing, and exported WebM files report
+  their length. Firefox leaves the duration empty in captured files; it is now
+  filled in when a recording is read, so existing recordings benefit too.
 
 ### Removed
 

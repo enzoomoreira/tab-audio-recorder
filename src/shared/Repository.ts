@@ -7,6 +7,7 @@ import type {
   SortOptions,
 } from '../types';
 import { createLogger } from './Logger';
+import { withDuration } from './webmDuration';
 
 const DB_NAME = 'tab-audio-recorder';
 const DB_VERSION = 2;
@@ -263,14 +264,14 @@ export class IndexedDBRepository implements IRepository {
       req<StoredChunk[]>(tx.objectStore(STORE_CHUNKS).index('id').getAll(IDBKeyRange.only(id))),
     ]);
     if (!meta) return null;
-    if (blobEntry) return { metadata: meta, blob: blobEntry.blob };
+    if (blobEntry) {
+      return { metadata: meta, blob: await withDuration(blobEntry.blob, meta.durationMs) };
+    }
     if (!chunks.length) return null;
-    return {
-      metadata: meta,
-      blob: new Blob(
-        chunks.map((chunk) => chunk.blob),
-        { type: meta.mimeType },
-      ),
-    };
+    const blob = new Blob(
+      chunks.map((chunk) => chunk.blob),
+      { type: meta.mimeType },
+    );
+    return { metadata: meta, blob: await withDuration(blob, meta.durationMs) };
   }
 }
