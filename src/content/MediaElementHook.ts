@@ -106,7 +106,9 @@ import type { PlaybackSnapshot } from '../types';
   (HTMLMediaElement.prototype as unknown as { play: PlayFn }).play = wrappedPlay;
 
   function isPlaying(el: HTMLMediaElement): boolean {
-    return !el.paused && !el.muted && el.volume > 0 && el.readyState >= 2;
+    // Only videos report mozHasAudio; it is false for one without an audio track.
+    const silent = (el as HTMLMediaElement & { mozHasAudio?: boolean }).mozHasAudio === false;
+    return !el.paused && !el.muted && el.volume > 0 && el.readyState >= 2 && !silent;
   }
 
   function describeElement(el: HTMLMediaElement): Record<string, unknown> {

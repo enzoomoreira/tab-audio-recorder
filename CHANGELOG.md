@@ -14,6 +14,8 @@
 - The recordings player can seek while playing, and exported WebM files report
   their length. Firefox leaves the duration empty in captured files; it is now
   filled in when a recording is read, so existing recordings benefit too.
+- A playing video without an audio track no longer blocks the capture of the
+  audio playing next to it.
 
 ### Removed
 

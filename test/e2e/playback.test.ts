@@ -70,6 +70,23 @@ describe('E2E playback changes', () => {
     expect(Math.abs(result!.durationMs / 1000 - result!.decodedSec)).toBeLessThan(0.5);
   }, 60_000);
 
+  it('ignores a playing video that has no audio track', async () => {
+    await inPage(
+      `const canvas = document.createElement('canvas');
+       const paint = canvas.getContext('2d');
+       setInterval(() => paint.fillRect(0, 0, Math.random() * 99, 9), 40);
+       window.video = document.createElement('video');
+       video.srcObject = canvas.captureStream(25);
+       await video.play();
+       window.player = new Audio(sineWavUrl(30, 440));
+       await player.play();`,
+    );
+    await startRecording(ctx.driver);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    expect((await analyzeRecording(ctx.driver))?.tones).toContain(440);
+  }, 60_000);
+
   it('seeks forward in the recordings manager while playing', async () => {
     await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);
     await startRecording(ctx.driver);

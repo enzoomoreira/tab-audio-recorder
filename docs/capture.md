@@ -89,6 +89,7 @@ any page script runs. It cannot use `browser.*`:
   native controls or autoplay, which do not call the JavaScript wrapper.
 - **Picks the capture target** on `START`: rechecks the eligibility conditions
   above, preferring a video, otherwise the most recently tracked eligible element.
+  A video without an audio track is not eligible.
   There is no fallback to a paused or muted element if the earlier probe is stale.
 - **Arm + auto-start.** On `EL_ARM` the hook sets an armed flag. Tracked elements,
   including detached ones, are observed through `playing` and `volumechange`;
