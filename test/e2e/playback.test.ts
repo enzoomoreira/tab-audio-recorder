@@ -1,6 +1,8 @@
 // @vitest-environment node
 // Playback changes while a recording runs, checked by decoding what was saved.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { launchDriver, type E2EContext } from './fixture';
 import { startServer, type StaticServer } from './server';
 import {
@@ -81,6 +83,32 @@ describe('E2E playback changes', () => {
        window.player = new Audio(sineWavUrl(30, 440));
        await player.play();`,
     );
+    await startRecording(ctx.driver);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    expect((await analyzeRecording(ctx.driver))?.tones).toContain(440);
+  }, 60_000);
+
+  it('records a sandboxed iframe', async () => {
+    await inPage(
+      `const frame = document.createElement('iframe');
+       frame.sandbox = 'allow-scripts';
+       frame.allow = 'autoplay';
+       frame.src = location.href;
+       await new Promise((resolve) => { frame.onload = resolve; document.body.append(frame); });`,
+    );
+    await ctx.driver.switchTo().frame(0);
+    await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);
+    await ctx.driver.switchTo().defaultContent();
+    await startRecording(ctx.driver);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    expect((await analyzeRecording(ctx.driver))?.tones).toContain(440);
+  }, 60_000);
+
+  it('records a local file', async () => {
+    await ctx.driver.get(pathToFileURL(resolve('test-pages/16-scripted.html')).href);
+    await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);
     await startRecording(ctx.driver);
     await sleep(3000);
     await stopRecording(ctx.driver);

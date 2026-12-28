@@ -15,15 +15,20 @@ export type HookPrefix = 'EL_' | 'WA_';
 export const TAG = 'tab-audio-recorder';
 export const TAG_PAGE = 'tab-audio-recorder-page';
 
+/**
+ * Post to this same window, whose two worlds are the only listeners. Sandboxed
+ * frames and local files have an opaque origin that cannot be named as a target.
+ */
+export function postToSelf(message: Record<string, unknown>): void {
+  window.postMessage(message, '*');
+}
+
 /** Send a tagged message to the MAIN-world hook. Tags route messages; they do not authenticate them. */
 export function postToPage(payload: Record<string, unknown>): void {
   if (!String(payload.type).endsWith('CHUNK_ACK')) {
     logger.debug('Page command', { type: payload.type, captureId: payload.captureId });
   }
-  window.postMessage(
-    { source: TAG, ...payload, verboseLogging: isVerbose() },
-    window.location.origin,
-  );
+  postToSelf({ source: TAG, ...payload, verboseLogging: isVerbose() });
 }
 
 /** Resolve with the next MAIN-world reply of the given `type`, or reject on timeout. */

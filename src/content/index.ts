@@ -208,12 +208,15 @@ if (WIN.__tabAudioRecorderLoaded) {
     }
   }
 
-  // Test bridge: E2E-builds only, localhost-only. Lets specs trigger START/STOP
+  // Test bridge: E2E-builds only, localhost and local files only. Lets specs trigger START/STOP
   // via dispatchEvent without needing the popup UI. The outer `__TEST_BRIDGE__`
   // check is replaced by Vite at build time -- production builds (where
   // VITE_TEST_BRIDGE is not set) strip the entire block as dead code, so no
   // localhost page can ever reach the background via this path.
-  if (__TEST_BRIDGE__ && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+  if (
+    __TEST_BRIDGE__ &&
+    (['127.0.0.1', 'localhost'].includes(location.hostname) || location.protocol === 'file:')
+  ) {
     window.addEventListener('tab-audio-recorder-cmd', (event) => {
       const detail = (event as CustomEvent).detail;
       if (detail === 'START') {

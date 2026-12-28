@@ -1,5 +1,5 @@
 import { StreamRecorder } from '../shared/StreamRecorder';
-import { TAG, TAG_PAGE, type HookPrefix } from './pageBridge';
+import { postToSelf, TAG, TAG_PAGE, type HookPrefix } from './pageBridge';
 
 const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const MAX_PENDING_CHUNKS = 16;
@@ -58,10 +58,12 @@ export class PageCapture {
   }
 
   reply(type: string, payload: Record<string, unknown> = {}): void {
-    window.postMessage(
-      { source: TAG_PAGE, captureId: this.captureId, ...payload, type: this.prefix + type },
-      window.location.origin,
-    );
+    postToSelf({
+      source: TAG_PAGE,
+      captureId: this.captureId,
+      ...payload,
+      type: this.prefix + type,
+    });
   }
 
   acknowledge(command: PageCommand): void {

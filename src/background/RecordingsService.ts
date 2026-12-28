@@ -87,7 +87,7 @@ export async function beginCapture(tabId: number, frameId: number): Promise<stri
     const tab = await browser.tabs.get(tabId);
     url = tab.url ?? 'unknown';
     title = tab.title ?? 'Unknown';
-    host = new URL(url).hostname;
+    host = new URL(url).hostname || 'local-file';
   } catch {
     logger.warn('Could not read tab metadata for', tabId);
   }

@@ -20,6 +20,8 @@
   media that began playing just before the tab was armed.
 - Pages with several Web Audio contexts are recorded instead of refused: all of
   them are mixed, including contexts created or resumed during the recording.
+- Sandboxed iframes and local files (`file://`) can be recorded. Their opaque origin
+  broke the messages between the page hooks and the extension.
 
 ### Removed
 

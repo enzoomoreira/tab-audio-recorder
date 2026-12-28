@@ -143,10 +143,12 @@ There are two messaging shapes in play:
 | `TEST_GET_LOGS`          | Test bridge -> Background | request/response | E2E-only; returns the background log buffer                 |
 
 > Note: the background<->MAIN-world hooks do **not** use this bus. The MAIN
-> world cannot call `browser.*`, so the ISOLATED drivers (`WebAudioRecorder`,
-> `MediaElementRecorder`) and their MAIN-world hooks (`AudioContextHook`,
+> world cannot call `browser.*`, so the ISOLATED drivers (`PageRecorder`,
+> `MirrorRecorder`) and the MAIN-world hooks (`AudioContextHook`,
 > `MediaElementHook`) communicate with their own `window.postMessage` protocol
-> tagged `tab-audio-recorder` / `tab-audio-recorder-page`.
+> tagged `tab-audio-recorder` / `tab-audio-recorder-page`. The target origin is
+> `*` because sandboxed frames and `file://` pages have an opaque origin; the
+> messages only ever go to the same window.
 
 ## End-to-end flow of one recording
 

@@ -158,6 +158,8 @@ Export writes files to your own Downloads folder.
 
 - **DRM/EME** content (e.g. Netflix, Spotify web player) cannot be captured —
   Firefox yields a silent stream, so it is refused up front.
+- Local files (`file://`) need the **Access local files on your computer**
+  permission in the extension's settings, off by default since Firefox 153.
 - Audio from another site is requested a second time and recorded from that copy.
   The site can refuse it, and sources available only over plain `http` fail
   because Firefox upgrades extension media requests to `https`.

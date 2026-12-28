@@ -39,6 +39,8 @@ export async function launchDriver(baseUrl: string, altUrl: string): Promise<E2E
   options.setPreference('media.autoplay.blocking_policy', 0);
   options.setPreference('media.autoplay.allow-extension-background-pages', true);
   options.setPreference('media.block-autoplay-until-in-foreground', false);
+  // Same effect as the user allowing the extension to run on local files.
+  options.setPreference('extensions.webextensions.fileSchemeAccess.requireOptIn', false);
   // Mirror page/content-script console.* to Firefox stdout, so it shows up in the
   // geckodriver output captured by the test runner (complements the background
   // log buffer, which only covers the background context).
