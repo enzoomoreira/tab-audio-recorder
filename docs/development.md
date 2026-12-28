@@ -146,7 +146,7 @@ dropped its default device; a PulseAudio null sink is not enough; the Azure
 kernel ships no `snd-aloop` loopback), so the suite cannot pass there — it is
 gated to a manual, non-blocking `workflow_dispatch` job in `.github/workflows/ci.yml`.
 The push/PR `check` job (lint, typecheck, unit, build, `web-ext lint`) is the
-blocking gate. Run `bun run test:e2e` locally (12/12 green on a real desktop).
+blocking gate. Run `bun run test:e2e` locally on a real desktop.
 
 ## Lint and format
 

@@ -27,7 +27,7 @@ jobs:
   # GitHub-hosted ubuntu runners no longer provide one -- the image dropped its
   # default audio device, a PulseAudio null sink is not enough, and the Azure
   # kernel ships no snd-aloop loopback module -- so this suite cannot pass there.
-  # It is run locally before release (`bun run test:e2e`, 12/12 green) and kept
+  # It is run locally before release (`bun run test:e2e`) and kept
   # here as a manual, non-blocking job (e.g. for a self-hosted runner with audio).
   e2e:
     name: End-to-end (Selenium + Firefox)
