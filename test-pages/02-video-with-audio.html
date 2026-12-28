@@ -17,7 +17,7 @@
       an audio-only stream before instantiating MediaRecorder; otherwise it
       rejects the audio mimeType with "video track cannot be recorded".
     </p>
-    <video id="player" autoplay muted playsinline width="320" height="180"></video>
+    <video id="player" autoplay playsinline width="320" height="180"></video>
     <button data-testid="start">Start audio</button>
     <script>
       const video = document.getElementById('player');
@@ -27,10 +27,9 @@
         if (session) return;
         session = window.combinedAVStream(660);
         video.srcObject = session.stream;
-        // The video is `muted` so the page itself stays silent during the test
-        // (we don't want the user to hear the test tone). The audio track is
-        // still present on the stream returned by captureStream() because the
-        // mute state of the element only affects local playback, not capture.
+        // Nearly inaudible, but not muted: a muted element is not eligible for
+        // capture. Volume only affects local playback, not the captured stream.
+        video.volume = 0.05;
         video.play();
       };
       window.__stopAudio = () => {
