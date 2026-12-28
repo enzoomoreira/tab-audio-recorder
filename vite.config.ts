@@ -16,6 +16,9 @@ export default defineConfig({
     webExtension({
       browser: 'firefox',
       additionalInputs: ['app/index.html'],
+      // It checks against a Chrome schema downloaded at build time, which rejects
+      // valid Firefox keys. `bun run lint:ext` validates with Mozilla's own rules.
+      skipManifestValidation: true,
     }),
   ],
   build: {
