@@ -1,15 +1,15 @@
 // Runs in MAIN world at document_start (declared in manifest with "world": "MAIN").
-// No imports -- must be entirely self-contained. No access to browser.* APIs.
-// Communicates with the ISOLATED content script via window.postMessage.
+// Has no access to browser.* APIs. Communicates with the ISOLATED content script
+// via window.postMessage.
+import { createLogger, setVerbose } from '../shared/Logger';
+import { onPageCommand, PageCapture } from './PageCapture';
 
 (() => {
-  const TAG = 'tab-audio-recorder';
-  const TAG_PAGE = 'tab-audio-recorder-page';
-
   type Flag = { __tabAudioRecorderHookLoaded?: boolean };
   if ((window as unknown as Flag).__tabAudioRecorderHookLoaded) return;
   (window as unknown as Flag).__tabAudioRecorderHookLoaded = true;
 
+  const logger = createLogger('AudioContextHook');
   const taps = new WeakMap<AudioContext, MediaStreamAudioDestinationNode>();
   const allContexts = new Set<AudioContext>();
   const mirroredOutputs = new WeakMap<AudioNode, Set<number>>();
@@ -69,6 +69,7 @@
         if (!outputs.has(index)) {
           outputs.add(index);
           connectionCounts.set(this.context, (connectionCounts.get(this.context) ?? 0) + 1);
+          joinRecording(target.context as AudioContext);
         }
       }
     } catch {
@@ -114,6 +115,7 @@
       const target = (new.target ?? Wrapped) as unknown as new (...a: unknown[]) => AudioContext;
       const instance = Reflect.construct(Original, args, target) as AudioContext;
       allContexts.add(instance);
+      instance.addEventListener('statechange', () => joinRecording(instance));
       return instance;
     }
     Wrapped.prototype = Original.prototype;
@@ -130,52 +132,10 @@
     w.webkitAudioContext = wrapCtor(w.webkitAudioContext);
   }
 
-  // --- Recording state (one at a time per page) ---
-  let activeRecorder: MediaRecorder | null = null;
-  let captureId = '';
-  let chunkCount = 0;
-  let pendingBytes = 0;
-  let stopping = false;
-  const pending = new Map<number, { size: number; timer: ReturnType<typeof setTimeout> }>();
-
-  function clearPending(): void {
-    for (const item of pending.values()) clearTimeout(item.timer);
-    pending.clear();
-    pendingBytes = 0;
-  }
-
-  function failCapture(error: string): void {
-    const rec = activeRecorder;
-    activeRecorder = null;
-    clearPending();
-    if (rec) {
-      rec.ondataavailable = null;
-      rec.onstop = null;
-      rec.onerror = null;
-      if (rec.state !== 'inactive') rec.stop();
-    }
-
-    reply({ type: stopping ? 'STOPPED' : 'ERROR', captureId, ok: false, error });
-  }
-
-  function emitChunk(blob: Blob): void {
-    if (!blob.size) return;
-    if (pending.size >= 16 || pendingBytes + blob.size > 8 * 1024 * 1024) {
-      failCapture('Recording storage cannot keep up; capture stopped to preserve saved audio');
-      return;
-    }
-    const sequence = chunkCount++;
-    pendingBytes += blob.size;
-    const timer = setTimeout(
-      (): void => failCapture('Recording storage acknowledgment timed out'),
-      10_000,
-    );
-    pending.set(sequence, { size: blob.size, timer });
-    reply({ type: 'CHUNK', captureId, sequence, blob, startedAt, endedAt: Date.now() });
-  }
-  let startedAt = 0;
-  let mimeType = '';
-  let stoppedAt = 0;
+  const ARM_POLL_MS = 50;
+  const recorded = new Set<AudioContext>();
+  const capture = new PageCapture('WA_', () => recorded.clear());
+  let disarm: (() => void) | null = null;
 
   function connectedContexts(): AudioContext[] {
     for (const ctx of allContexts) {
@@ -188,154 +148,98 @@
     );
   }
 
-  function pickMimeType(): string {
-    const candidates = [
-      'audio/webm;codecs=opus',
-      'audio/webm',
-      'audio/ogg;codecs=opus',
-      'audio/ogg',
-    ];
-    for (const m of candidates) {
-      if (MediaRecorder.isTypeSupported(m)) return m;
-    }
-    return '';
+  /** Mix an eligible context into the running recording, if there is one. */
+  function joinRecording(ctx: AudioContext): void {
+    if (!capture.recorder || recorded.has(ctx) || !connectedContexts().includes(ctx)) return;
+    recorded.add(ctx);
+    logger.debug('Capture target', JSON.stringify(describeContext(ctx)));
+    // A copy, so releasing the capture does not stop the tap's own track.
+    capture.recorder.attach(getTap(ctx).stream.clone());
   }
 
-  function reply(payload: Record<string, unknown>): void {
-    window.postMessage({ source: TAG_PAGE, captureId, ...payload }, window.location.origin);
+  function describeContext(ctx: AudioContext): Record<string, unknown> {
+    return {
+      state: ctx.state,
+      currentTime: ctx.currentTime,
+      sampleRate: ctx.sampleRate,
+      outputConnections: connectionCounts.get(ctx) ?? 0,
+    };
   }
 
-  window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
-    const data = event.data as {
-      source?: string;
-      type?: string;
-      bitrate?: number;
-      captureId?: string;
-      sequence?: number;
-      ok?: boolean;
-      error?: string;
-    } | null;
-    if (!data || data.source !== TAG) return;
-    if (['STOP', 'ABORT'].includes(data.type ?? '') && data.captureId !== captureId) return;
-    if (data.type === 'CHUNK_ACK') {
-      if (data.captureId !== captureId || data.sequence === undefined) return;
-      const item = pending.get(data.sequence);
-      if (!item) return;
-      clearTimeout(item.timer);
-      pending.delete(data.sequence);
-      pendingBytes -= item.size;
-      if (!data.ok) failCapture(data.error ?? 'Recording chunk could not be saved');
-      return;
-    }
+  /** Meter a context's output; the returned function tells whether it has carried sound lately. */
+  function meter(ctx: AudioContext): () => boolean {
+    const analyser = new AnalyserNode(ctx, { fftSize: 32768 });
+    ctx.createMediaStreamSource(getTap(ctx).stream).connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    return (): boolean => {
+      analyser.getFloatTimeDomainData(samples);
+      return samples.some((value) => value !== 0);
+    };
+  }
 
-    if (data.type === 'PROBE') {
-      reply({ type: 'PROBE_RESULT', hasContexts: connectedContexts().length > 0 });
-      return;
-    }
-
-    if (data.type === 'ABORT') {
-      const rec = activeRecorder;
-      activeRecorder = null;
-      clearPending();
-      if (rec) {
-        rec.ondataavailable = null;
-        rec.onerror = null;
-        rec.onstop = null;
-        if (rec.state !== 'inactive') rec.stop();
-      }
-      return;
-    }
-
-    if (data.type === 'START') {
-      if (activeRecorder) {
-        reply({
-          type: 'STARTED',
-          captureId: data.captureId,
-          ok: false,
-          error: 'Already recording',
-        });
+  // Pages often connect a context long before it makes a sound, or never use it
+  // for the audio the user wants. Waiting for a signal keeps an armed tab from
+  // recording that silence.
+  function arm(bitrate: number, id: string): void {
+    disarm?.();
+    capture.captureId = id;
+    const meters = new Map<AudioContext, () => boolean>();
+    const timer = setInterval(() => {
+      for (const ctx of connectedContexts()) {
+        const audible = meters.get(ctx) ?? meter(ctx);
+        meters.set(ctx, audible);
+        if (!audible()) continue;
+        disarm?.();
+        capture.reply('ARM_FIRED', { ...beginCapture(bitrate, id) });
         return;
       }
-      const contexts = connectedContexts();
-      const ctx = contexts[0];
-      if (!ctx || contexts.length !== 1) {
-        reply({
-          type: 'STARTED',
-          captureId: data.captureId,
-          ok: false,
-          error:
-            contexts.length === 0
-              ? 'No running AudioContext connected to the audio output'
-              : 'Multiple Web Audio contexts are connected to the audio output; this page cannot be captured unambiguously',
-        });
-        return;
-      }
-      try {
-        const tap = getTap(ctx);
-        mimeType = pickMimeType();
-        const opts: MediaRecorderOptions = { audioBitsPerSecond: data.bitrate ?? 128_000 };
-        if (mimeType) opts.mimeType = mimeType;
-        activeRecorder = new MediaRecorder(tap.stream, opts);
-        mimeType = activeRecorder.mimeType;
-        captureId = data.captureId ?? '';
-        chunkCount = 0;
-        stopping = false;
-        clearPending();
-        stoppedAt = 0;
-        activeRecorder.onstop = () => {
-          stoppedAt = Date.now();
-        };
-        activeRecorder.ondataavailable = (ev) => {
-          emitChunk(ev.data);
-        };
-        // Spontaneous mid-capture failures. The STOP handler installs its own
-        // onerror, so this only fires while actively recording.
-        activeRecorder.onerror = (ev): void => {
-          const err = (ev as Event & { error?: { message?: string } }).error;
-          failCapture(`MediaRecorder error: ${err?.message ?? 'unknown'}`);
-        };
-        startedAt = Date.now();
-        activeRecorder.start(1000);
-        reply({ type: 'STARTED', captureId: data.captureId, ok: true });
-      } catch (err) {
-        activeRecorder = null;
-        clearPending();
-        reply({
-          type: 'STARTED',
-          captureId: data.captureId,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      return;
-    }
+    }, ARM_POLL_MS);
+    disarm = (): void => {
+      clearInterval(timer);
+      disarm = null;
+    };
+  }
 
-    if (data.type === 'STOP') {
-      if (!activeRecorder) {
-        reply({ type: 'STOPPED', ok: false, error: 'Not recording' });
-        return;
-      }
-      stopping = true;
-      const rec = activeRecorder;
-      const finalize = (): void => {
-        const endedAt = stoppedAt || Date.now();
-        activeRecorder = null;
-        clearPending();
-        reply({
-          type: 'STOPPED',
-          ok: true,
-          captureId,
-          chunkCount,
-          mimeType,
-          durationMs: endedAt - startedAt,
-          startedAt,
-          endedAt,
-        });
-      };
-      rec.onstop = finalize;
-      if (stoppedAt) finalize();
-      else if (rec.state !== 'inactive') rec.stop();
+  function beginCapture(bitrate: number, id: string): { ok: true } | { ok: false; error: string } {
+    if (capture.recorder) return { ok: false, error: 'Already recording' };
+    const contexts = connectedContexts();
+    if (!contexts[0]) {
+      return { ok: false, error: 'No running AudioContext connected to the audio output' };
+    }
+    try {
+      capture.begin(id, bitrate, contexts[0].sampleRate);
+      contexts.forEach(joinRecording);
+      return { ok: true };
+    } catch (err) {
+      capture.abort();
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  onPageCommand((command) => {
+    if (typeof command.verboseLogging === 'boolean') setVerbose(command.verboseLogging);
+    if (
+      ['WA_STOP', 'WA_ABORT', 'WA_DISARM'].includes(command.type ?? '') &&
+      command.captureId !== capture.captureId
+    )
+      return;
+    if (command.type === 'WA_CHUNK_ACK') {
+      capture.acknowledge(command);
+    } else if (command.type === 'WA_PROBE') {
+      logger.debug('Context probe', JSON.stringify([...allContexts].map(describeContext)));
+      capture.reply('PROBE_RESULT', { playing: connectedContexts().length > 0 });
+    } else if (command.type === 'WA_START') {
+      const id = command.captureId ?? '';
+      capture.reply('STARTED', { captureId: id, ...beginCapture(command.bitrate ?? 128_000, id) });
+    } else if (command.type === 'WA_STOP') {
+      void capture.stop();
+    } else if (command.type === 'WA_ARM') {
+      arm(command.bitrate ?? 128_000, command.captureId ?? '');
+    } else if (command.type === 'WA_DISARM') {
+      disarm?.();
+    } else if (command.type === 'WA_ABORT') {
+      disarm?.();
+      capture.abort();
     }
   });
 })();

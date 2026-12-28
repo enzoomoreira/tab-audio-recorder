@@ -10,7 +10,9 @@ type SendMessage = (
   tabId: number,
   message: { type: string; payload?: Record<string, unknown> },
   options?: { frameId?: number },
-) => Promise<{ ok?: boolean; found?: boolean; playing?: boolean; error?: string } | undefined>;
+) => Promise<
+  { ok?: boolean; playing?: boolean; error?: string; crossOrigin?: boolean } | undefined
+>;
 
 type DownloadFn = (opts: {
   url: string;
@@ -113,7 +115,7 @@ describe('Orchestrator.startRecording', () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg, opts) => {
         calls.push({ type: msg.type, frameId: opts?.frameId });
-        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
         if (msg.type === 'START_CAPTURE') return { ok: true };
         return undefined;
       },
@@ -124,24 +126,25 @@ describe('Orchestrator.startRecording', () => {
     expect(orch.getTabState(7)).toBe('recording');
   });
 
-  it('strategy 2 fallback: no media element, but a cached stream URL exists', async () => {
+  it('strategy 2 fallback: mirrors media the page may not read', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
-        if (msg.type === 'START_NETWORK_CAPTURE') return { ok: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
+        if (msg.type === 'START_CAPTURE')
+          return { ok: false, error: 'isolation properties', crossOrigin: true };
+        if (msg.type === 'START_MIRROR_CAPTURE') return { ok: true };
         return undefined;
       },
     });
-    orch.onMediaURLDetected(7, 0, 'https://radio.example/stream.mp3');
     const result = await orch.startRecording(7);
     expect(result.ok).toBe(true);
     expect(orch.getTabState(7)).toBe('recording');
   });
 
-  it('strategy 3 fallback: no element, no stream URL, but Web Audio replies ok', async () => {
+  it('strategy 3 fallback: no element, but Web Audio replies ok', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
+        if (msg.type === 'CHECK_MEDIA') return { playing: false };
         if (msg.type === 'START_WEBAUDIO_CAPTURE') return { ok: true };
         return undefined;
       },
@@ -154,7 +157,7 @@ describe('Orchestrator.startRecording', () => {
   it('returns no-source error when all three strategies fail', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
+        if (msg.type === 'CHECK_MEDIA') return { playing: false };
         if (msg.type === 'START_WEBAUDIO_CAPTURE')
           return { ok: false, armable: true, error: 'no ctx' };
         return undefined;
@@ -168,7 +171,7 @@ describe('Orchestrator.startRecording', () => {
   it('strategy 1 error from content script is propagated', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
         if (msg.type === 'START_CAPTURE')
           return {
             ok: false,
@@ -182,26 +185,24 @@ describe('Orchestrator.startRecording', () => {
     if (!result.ok) expect(result.error).toMatch(/DRM/);
   });
 
-  it('strategy 2 error is preserved when strategy 3 also has no contexts', async () => {
+  it('strategy 2 error is reported instead of the page restriction', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
-        if (msg.type === 'START_NETWORK_CAPTURE') return { ok: false, error: 'fetch refused' };
-        if (msg.type === 'START_WEBAUDIO_CAPTURE')
-          return { ok: false, armable: true, error: 'no ctx' };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
+        if (msg.type === 'START_CAPTURE')
+          return { ok: false, error: 'isolation properties', crossOrigin: true };
+        if (msg.type === 'START_MIRROR_CAPTURE') return { ok: false, error: 'connection refused' };
         return undefined;
       },
     });
-    orch.onMediaURLDetected(7, 0, 'https://radio.example/stream.mp3');
     const result = await orch.startRecording(7);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toBe('fetch refused');
+    expect(result).toMatchObject({ ok: false, error: 'connection refused' });
   });
 
   it('rejects double-start on same tab', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
         if (msg.type === 'START_CAPTURE') return { ok: true };
         return undefined;
       },
@@ -226,7 +227,7 @@ describe('Orchestrator: frame routing', () => {
       sendMessage: async (_t, msg, opts) => {
         if (msg.type === 'CHECK_MEDIA') {
           checkedFrames.push(opts?.frameId ?? -1);
-          return { found: opts?.frameId === 12, playing: opts?.frameId === 12 };
+          return { playing: opts?.frameId === 12 };
         }
         if (msg.type === 'START_CAPTURE') {
           startedFrame.id = opts?.frameId;
@@ -240,25 +241,6 @@ describe('Orchestrator: frame routing', () => {
     expect(checkedFrames).toEqual([0, 12]); // stops at first found
     expect(startedFrame.id).toBe(12);
   });
-
-  it('top frame is preferred when it has a cached stream URL', async () => {
-    const startedFrame: { id: number | undefined } = { id: undefined };
-    const orch = await loadOrchestrator({
-      getAllFrames: async () => [{ frameId: 0 }, { frameId: 5 }],
-      sendMessage: async (_t, msg, opts) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
-        if (msg.type === 'START_NETWORK_CAPTURE') {
-          startedFrame.id = opts?.frameId;
-          return { ok: true };
-        }
-        return undefined;
-      },
-    });
-    orch.onMediaURLDetected(99, 5, 'https://x/stream.mp3');
-    orch.onMediaURLDetected(99, 0, 'https://x/stream.mp3');
-    await orch.startRecording(99);
-    expect(startedFrame.id).toBe(0);
-  });
 });
 
 describe('Orchestrator.stopRecording', () => {
@@ -271,8 +253,7 @@ describe('Orchestrator.stopRecording', () => {
     const orch = await loadOrchestrator({
       getAllFrames: async () => [{ frameId: 0 }, { frameId: 9 }],
       sendMessage: async (_t, msg, opts) => {
-        if (msg.type === 'CHECK_MEDIA')
-          return { found: opts?.frameId === 9, playing: opts?.frameId === 9 };
+        if (msg.type === 'CHECK_MEDIA') return { playing: opts?.frameId === 9 };
         if (msg.type === 'START_CAPTURE') return { ok: true };
         if (msg.type === 'STOP_CAPTURE') {
           stoppedFrame = opts?.frameId;
@@ -305,7 +286,7 @@ describe('Orchestrator.clearTab', () => {
   it('clears state when tab closes during recording', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
         if (msg.type === 'START_CAPTURE') return { ok: true };
         return undefined;
       },
@@ -329,7 +310,7 @@ describe('Orchestrator.saveRecording', () => {
     let captureId = '';
     const orch = await loadOrchestrator({
       sendMessage: async (_tabId, message) => {
-        if (message.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (message.type === 'CHECK_MEDIA') return { playing: true };
         if (message.type === 'START_CAPTURE') {
           captureId = message.payload?.['captureId'] as string;
           return { ok: true };
@@ -346,6 +327,7 @@ describe('Orchestrator.saveRecording', () => {
       blob: new Blob(['audio-bytes'], { type: result.mimeType }),
       startedAt: result.startedAt,
       endedAt: result.endedAt,
+      durationMs: result.durationMs,
     });
     await orch.saveRecording(7, 0, result);
     const list = await svc.listRecordings();
@@ -363,7 +345,7 @@ describe('Orchestrator: arm and toggle', () => {
   it('toggle on idle with audio playing starts recording', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
         if (msg.type === 'START_CAPTURE') return { ok: true };
         return undefined;
       },
@@ -377,7 +359,7 @@ describe('Orchestrator: arm and toggle', () => {
     const armedFrames: number[] = [];
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg, opts) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false, playing: false };
+        if (msg.type === 'CHECK_MEDIA') return { playing: false };
         if (msg.type === 'START_WEBAUDIO_CAPTURE')
           return { ok: false, armable: true, error: 'no ctx' };
         if (msg.type === 'ARM_CAPTURE') {
@@ -397,7 +379,7 @@ describe('Orchestrator: arm and toggle', () => {
     const disarmedFrames: number[] = [];
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg, opts) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false, playing: false };
+        if (msg.type === 'CHECK_MEDIA') return { playing: false };
         if (msg.type === 'START_WEBAUDIO_CAPTURE')
           return { ok: false, armable: true, error: 'no ctx' };
         if (msg.type === 'ARM_CAPTURE') return { ok: true };
@@ -419,7 +401,7 @@ describe('Orchestrator: arm and toggle', () => {
   it('toggle on a recording tab stops it', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
         if (msg.type === 'START_CAPTURE') return { ok: true };
         if (msg.type === 'STOP_CAPTURE') return { ok: true };
         return undefined;
@@ -439,7 +421,7 @@ describe('Orchestrator: arm and toggle', () => {
     const orch = await loadOrchestrator({
       getAllFrames: async () => [{ frameId: 0 }, { frameId: 3 }],
       sendMessage: async (_t, msg, opts) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false, playing: false };
+        if (msg.type === 'CHECK_MEDIA') return { playing: false };
         if (msg.type === 'START_WEBAUDIO_CAPTURE')
           return { ok: false, armable: true, error: 'no ctx' };
         if (msg.type === 'ARM_CAPTURE') {
@@ -491,13 +473,29 @@ describe('Orchestrator: max-duration auto-stop', () => {
     vi.resetModules();
   });
 
+  it('keeps recording under a limit longer than a timer can hold', async () => {
+    const orch = await loadOrchestrator({
+      settings: { maxDurationSec: 3_000_000 },
+      sendMessage: async (_t, msg) =>
+        msg.type === 'CHECK_MEDIA' ? { playing: true } : { ok: true },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      await orch.startRecording(5);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(orch.getTabState(5)).toBe('recording');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('auto-stops after maxDurationSec', async () => {
     const calls: string[] = [];
     const orch = await loadOrchestrator({
       settings: { maxDurationSec: 1 },
       sendMessage: async (_t, msg) => {
         calls.push(msg.type);
-        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'CHECK_MEDIA') return { playing: true };
         if (msg.type === 'START_CAPTURE') return { ok: true };
         if (msg.type === 'STOP_CAPTURE') return { ok: true };
         return undefined;

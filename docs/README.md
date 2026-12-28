@@ -12,7 +12,7 @@ If you are new to the codebase, read in this order:
 1. **[architecture.md](architecture.md)** — the big picture: execution contexts,
    the manifest wiring, the module map, the typed message bus, and the
    end-to-end flow of one recording. Start here.
-2. **[capture.md](capture.md)** — the three capture strategies (DOM, network,
+2. **[capture.md](capture.md)** — the three capture strategies (DOM, mirror,
    Web Audio), media detection, and frame routing.
 3. **[storage-and-export.md](storage-and-export.md)** — IndexedDB persistence,
    the domain model, and the transcode -> filename -> download export pipeline.

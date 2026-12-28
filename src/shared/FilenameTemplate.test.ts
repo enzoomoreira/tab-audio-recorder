@@ -59,16 +59,28 @@ describe('applyTemplate', () => {
     expect(applyTemplate('{title}', m, 'wav')).toBe('line1__line2_tab.wav');
   });
 
+  it.each([
+    ['joined emoji', 'a \u{1F468}\u200D\u{1F469} b', 'a \u{1F468}\u{1F469} b'],
+    ['non-breaking space', 'a\u00a0b', 'a b'],
+    ['direction mark', '\u200fשלום', 'שלום'],
+    ['control character', 'a\u0007b', 'a_b'],
+    ['reserved Windows name', 'CON', '_CON'],
+    ['reserved name with a suffix', 'nul.live', '_nul.live'],
+    ['name that only starts like a reserved one', 'Concert', 'Concert'],
+    ['emoji across the length limit', 'x'.repeat(149) + '\u{1F3B5}', 'x'.repeat(149)],
+  ])('produces a name the downloads API accepts: %s', (_, sourceTitle, expected) => {
+    expect(applyTemplate('{title}', meta({ sourceTitle }), 'wav')).toBe(`${expected}.wav`);
+  });
+
   it('appends the given export extension', () => {
     expect(applyTemplate('x', meta(), 'wav')).toMatch(/\.wav$/);
     expect(applyTemplate('x', meta(), 'mp3')).toMatch(/\.mp3$/);
   });
 
-  it('truncates basenames longer than 200 chars', () => {
+  it('truncates basenames longer than 150 chars', () => {
     const longTitle = 'a'.repeat(500);
     const result = applyTemplate('{title}', meta({ sourceTitle: longTitle }), 'wav');
-    // 200 chars + ".wav"
-    expect(result.length).toBe(200 + '.wav'.length);
+    expect(result.length).toBe(150 + '.wav'.length);
   });
 
   it('falls back to "recording" when substitution yields empty', () => {

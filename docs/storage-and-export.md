@@ -85,7 +85,7 @@ Original export avoids the much larger full-audio PCM decode.
 | `deleteById(id)`          | Removes metadata, existing blob and chunks atomically                             |
 
 `list` reads all metadata via `getAll()`, then applies the `RecordingFilter`
-(`host`, `dateFrom`, `dateTo`) and `SortOptions` (`field` x `direction`,
+(`host`, matched as a substring, `dateFrom`, `dateTo`) and `SortOptions` (`field` x `direction`,
 defaulting to `startedAt desc`) in JavaScript. This is fine for the expected
 volume; if the dataset grew large, the `startedAt` index would be the place to
 push sorting into IndexedDB.
@@ -148,9 +148,10 @@ the user's template string.
 
 - **Variables:** `{host}`, `{title}`, `{date}` (YYYY-MM-DD), `{time}` (HH-MM-SS),
   `{timestamp}` (epoch ms). Default template: `{host}_{date}_{time}`.
-- Each substituted value is sanitized (filesystem-invalid chars -> `_`), the full
-  basename is truncated to 200 chars, leading dots and trailing dots/spaces are
-  removed, and the format's extension is appended.
+- Each substituted value is sanitized (filesystem-invalid and control chars ->
+  `_`, any Unicode space -> a plain one, invisible format chars removed), the full
+  basename is truncated to 150 chars, leading dots and trailing dots/spaces are
+  removed, a reserved Windows name gets a `_` prefix, and the format's extension is appended.
 - Falls back to `recording.<ext>` if substitution yields an empty string.
 - `validateTemplate` is used by the settings UI to reject an empty template or
   one with no recognized variable (the live preview shows the result).
@@ -192,7 +193,10 @@ duration, with actions disabled while a capture is active.
 
 Only committed bytes are available. Individual MediaRecorder chunks and interrupted
 prefixes are not guaranteed playable; this implementation preserves bytes but does
-not repair/remux containers. Interrupted recordings always export their original
+not repair/remux containers. The one exception is the WebM duration, which
+Firefox leaves at zero: `withDuration` (`src/shared/webmDuration.ts`) fills that
+field in place whenever a recording is read, so players can seek. The stored
+chunks are not modified. Interrupted recordings always export their original
 bytes regardless of the format setting, retaining data for external repair.
 Storage quota, browser-data removal, disk failure and abrupt
 crashes remain limits; transaction acknowledgment is not a universal crash-recovery
@@ -217,6 +221,9 @@ cached URLs on `pagehide` and when a recording is deleted. See the player's
 lazy-load notes inline in `AudioPlayer.ts`.
 Pending blob loads are invalidated when a player is destroyed, and failed loads
 can be retried. The list discards outdated responses after a newer filter request.
+Only one recording plays at a time within the view. Selecting another player
+pauses the previous one without resetting its position. The latest selection
+also takes precedence over earlier blob loads that finish afterward.
 The visible recordings section refreshes every two seconds and on focus,
 visibility or section changes. Existing cards keep their player instances when
 their metadata is unchanged, so refreshes do not restart playback; changed capture

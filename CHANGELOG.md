@@ -1,5 +1,51 @@
 # Changelog
 
+## [2026-12-28]
+
+### Fixed
+
+- Recording continues when a player loads its next track or switches to another
+  media element. Previously the capture ended silently at the first track change
+  while the popup still showed it as running, losing everything after it.
+- Saved duration counts captured audio only, excluding pauses between tracks.
+- Audio served by another site without CORS is now recorded. The background
+  replays the source muted, in step with the page, and records that copy. The
+  previous network strategy was never reached in this case.
+- The recordings player can seek while playing, and exported WebM files report
+  their length. Firefox leaves the duration empty in captured files; it is now
+  filled in when a recording is read, so existing recordings benefit too.
+- A playing video without an audio track no longer blocks the capture of the
+  audio playing next to it.
+- An armed tab now also starts on sound produced through the Web Audio API, and on
+  media that began playing just before the tab was armed.
+- Pages with several Web Audio contexts are recorded instead of refused: all of
+  them are mixed, including contexts created or resumed during the recording.
+- Sandboxed iframes and local files (`file://`) can be recorded. Their opaque origin
+  broke the messages between the page hooks and the extension.
+- Media is now found when it autoplays outside the document or inside a shadow
+  root, plays in an `about:`, `data:` or `blob:` iframe, or keeps playing while the
+  page creates many other players.
+- Exports no longer fail when `{title}` contains characters Firefox refuses in a
+  filename (joined emoji, non-breaking spaces, text direction marks, control
+  characters), is a reserved Windows name, or is cut in the middle of an emoji.
+- The site filter in the recordings manager matches part of the address while
+  typing, instead of only the exact, complete host.
+- A maximum recording length above about 24 days no longer stops the recording
+  right after it starts.
+- Media that was already playing when the extension was installed or updated is
+  recorded without having to restart playback.
+- Exports with very long titles no longer exceed the path length Windows accepts:
+  names are cut at 150 characters instead of 200.
+
+### Removed
+
+- The `webRequest` permission and the stream-URL detection it supported.
+
+### Added
+
+- 320 and 510 kbps audio bitrates. 510 is the most Opus can carry in Firefox; MP3
+  export stays at 320, the limit of that format.
+
 ## [2026-09-06 10:40]
 
 ### Fixed

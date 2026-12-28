@@ -95,7 +95,7 @@ bun run test:watch   # vitest watch
 
 Tests live next to their subject (`Foo.ts` -> `Foo.test.ts`). Logic-heavy modules
 covered today: `Orchestrator`, `RecordingsService`, `SessionState`, `Settings`,
-`Repository`, `AudioEncoder`, `FilenameTemplate`, `NetworkRecorder`. The MAIN-world hooks
+`Repository`, `AudioEncoder`, `FilenameTemplate`. The MAIN-world hooks
 (`MediaElementHook`, `AudioContextHook`) and their ISOLATED drivers are covered
 end-to-end by the Selenium suite, since they need a real `MediaRecorder`.
 
@@ -146,7 +146,7 @@ dropped its default device; a PulseAudio null sink is not enough; the Azure
 kernel ships no `snd-aloop` loopback), so the suite cannot pass there — it is
 gated to a manual, non-blocking `workflow_dispatch` job in `.github/workflows/ci.yml`.
 The push/PR `check` job (lint, typecheck, unit, build, `web-ext lint`) is the
-blocking gate. Run `bun run test:e2e` locally (12/12 green on a real desktop).
+blocking gate. Run `bun run test:e2e` locally on a real desktop.
 
 ## Lint and format
 
@@ -171,7 +171,16 @@ HTML strings.
 - **Untrusted input stays typed as the closed union.** The background treats
   inbound messages as `InboundMessage` and never trusts a payload before narrowing.
 - **Logging** goes through `createLogger(tag)`; `debug` is gated behind the
-  `verboseLogging` setting, `info`/`warn`/`error` always print.
+  `verboseLogging` setting, `info`/`warn`/`error` always print. The content script
+  loads this setting before handling capture commands and synchronizes changes
+  with both MAIN-world hooks without reloading the page. Enable verbose logging
+  in Settings, show debug messages in Firefox's Browser Console, and filter by
+  `TabAudioRec`. If content messages are missing, enable the console's
+  multiprocess mode (needed in the reported Firefox reproduction).
+  Diagnostics include media eligibility and capture targets, Web Audio context
+  state, capture IDs, command reply latency, recording duration, and committed
+  chunk counts/bytes. Chunk storage logs only the first commit and final summary;
+  audio payloads are not logged.
 
 ## Change recipes
 
@@ -180,8 +189,8 @@ each common change. File paths are the source of truth; line numbers drift.
 
 ### Add a capture strategy
 
-1. **Recorder class** in `src/content/` implementing `IRecorder` (or the more
-   specific `INetworkRecorder` from `src/types/index.ts`): `start(...)`,
+1. **Recorder class** in `src/content/` implementing `IRecorder` from
+   `src/types/index.ts`: `start(...)`, `abort()`,
    `stop(): Promise<CaptureResult>`, `isRecording()`, and an `onError` callback.
    Accept the background-allocated `captureId`, write ordered chunks through
    `ChunkSink`, and drain writes before returning completion metadata. Do not

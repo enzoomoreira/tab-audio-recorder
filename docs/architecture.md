@@ -43,7 +43,8 @@ parts:
   is the realm that can call `browser.runtime.*`. The halves talk via
   `window.postMessage` (see [capture.md](capture.md#strategy-1-media-element-capturestream)).
 - **`all_frames: true`** on all content scripts. Audio can play in any frame,
-  including cross-origin iframes the top document cannot reach, so the recorder
+  including cross-origin iframes the top document cannot reach and, through
+  `match_origin_as_fallback`, `about:`, `data:` and `blob:` ones, so the recorder
   must be injected everywhere and addressed per `frameId`.
 - **Background `type: "module"`** — the background is an ES module, so it uses
   static `import`. It is **non-persistent** (Firefox MV3 event page); see
@@ -57,7 +58,7 @@ parts:
   The popup's two buttons both go through the background's find-or-focus opener
   (`OPEN_APP`), which reuses an already-open app tab and just re-targets the hash.
 
-The permission rationale (why each of `tabs`, `webRequest`, `webNavigation`,
+The permission rationale (why each of `tabs`, `webNavigation`,
 `storage`, `downloads`, `alarms`, `<all_urls>` is needed) lives in the root
 [README](../README.md#permissions).
 
@@ -65,29 +66,29 @@ The permission rationale (why each of `tabs`, `webRequest`, `webNavigation`,
 
 Where to look when you are changing a given concern:
 
-| Concern                                | File                                                                            |
-| -------------------------------------- | ------------------------------------------------------------------------------- |
-| Message router (background)            | `src/background/index.ts`                                                       |
-| Capture orchestration + state          | `src/background/Orchestrator.ts`                                                |
-| Save / export / prune pipeline         | `src/background/RecordingsService.ts`                                           |
-| Toolbar badge                          | `src/background/badge.ts`                                                       |
-| Per-tab state + persistence            | `src/shared/SessionState.ts`                                                    |
-| Element capture strategy               | `src/content/MediaElementRecorder.ts` + `src/content/MediaElementHook.ts`       |
-| Network capture strategy               | `src/content/NetworkRecorder.ts`                                                |
-| Web Audio capture strategy             | `src/content/WebAudioRecorder.ts` + `src/content/AudioContextHook.ts`           |
-| Content-script message handler         | `src/content/index.ts`                                                          |
-| Ordered chunk writes + acknowledgments | `src/content/ChunkSink.ts`                                                      |
-| Persistence (IndexedDB)                | `src/shared/Repository.ts`                                                      |
-| Original export / WAV/MP3 conversion   | `src/shared/AudioEncoder.ts`                                                    |
-| Worker encoding bridge / PCM encoders | `src/shared/EncodingWorker.ts` + `src/shared/encoding.worker.ts` + `src/shared/PcmEncoder.ts` |
-| Export filename rendering              | `src/shared/FilenameTemplate.ts`                                                |
-| Settings model + storage               | `src/shared/Settings.ts`                                                        |
-| Logging                                | `src/shared/Logger.ts`                                                          |
-| Domain model + message types           | `src/types/index.ts`                                                            |
-| Popup UI                               | `src/popup/index.ts`                                                            |
-| App shell + hash routing               | `src/app/index.ts`                                                              |
-| Recordings UI + audio player           | `src/app/recordings.ts` + `src/app/recordingCard.ts` + `src/app/AudioPlayer.ts` |
-| Settings UI                            | `src/app/settings.ts`                                                           |
+| Concern                                | File                                                                                          |
+| -------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Message router (background)            | `src/background/index.ts`                                                                     |
+| Capture orchestration + state          | `src/background/Orchestrator.ts`                                                              |
+| Save / export / prune pipeline         | `src/background/RecordingsService.ts`                                                         |
+| Toolbar badge                          | `src/background/badge.ts`                                                                     |
+| Per-tab state + persistence            | `src/shared/SessionState.ts`                                                                  |
+| Element capture strategy               | `src/content/PageRecorder.ts` + `src/content/MediaElementHook.ts`                             |
+| Mirror capture strategy                | `src/content/MirrorRecorder.ts` + `src/background/MirrorPlayer.ts`                            |
+| Web Audio capture strategy             | `src/content/PageRecorder.ts` + `src/content/AudioContextHook.ts`                             |
+| Content-script message handler         | `src/content/index.ts`                                                                        |
+| Ordered chunk writes + acknowledgments | `src/content/ChunkSink.ts`                                                                    |
+| Persistence (IndexedDB)                | `src/shared/Repository.ts`                                                                    |
+| Original export / WAV/MP3 conversion   | `src/shared/AudioEncoder.ts`                                                                  |
+| Worker encoding bridge / PCM encoders  | `src/shared/EncodingWorker.ts` + `src/shared/encoding.worker.ts` + `src/shared/PcmEncoder.ts` |
+| Export filename rendering              | `src/shared/FilenameTemplate.ts`                                                              |
+| Settings model + storage               | `src/shared/Settings.ts`                                                                      |
+| Logging                                | `src/shared/Logger.ts`                                                                        |
+| Domain model + message types           | `src/types/index.ts`                                                                          |
+| Popup UI                               | `src/popup/index.ts`                                                                          |
+| App shell + hash routing               | `src/app/index.ts`                                                                            |
+| Recordings UI + audio player           | `src/app/recordings.ts` + `src/app/recordingCard.ts` + `src/app/AudioPlayer.ts`               |
+| Settings UI                            | `src/app/settings.ts`                                                                         |
 
 ## The message bus
 
@@ -112,37 +113,43 @@ There are two messaging shapes in play:
 
 ### Message catalog
 
-| Message                  | Direction                 | Shape            | Purpose                                                            |
-| ------------------------ | ------------------------- | ---------------- | ------------------------------------------------------------------ |
-| `GET_TAB_STATE`          | Popup -> Background       | request/response | Read tab state, error and committed recording progress             |
-| `TOGGLE_RECORDING`       | Popup -> Background       | request/response | One button: stop / disarm / start-now / arm, by state              |
-| `OPEN_APP`               | Popup -> Background       | proactive        | Open/focus the app tab, deep-linked to a section                   |
-| `CHECK_MEDIA`            | Background -> Content     | request/response | "Is a media element playing in this frame?" (`{ found, playing }`) |
-| `START_CAPTURE`          | Background -> Content     | request/response | Start media-element (`captureStream`) capture                      |
-| `START_NETWORK_CAPTURE`  | Background -> Content     | request/response | Start network-fetch capture                                        |
-| `START_WEBAUDIO_CAPTURE` | Background -> Content     | request/response | Start Web Audio capture                                            |
-| `STOP_CAPTURE`           | Background -> Content     | request/response | Stop the active recorder in the frame                              |
-| `ARM_CAPTURE`            | Background -> Content     | request/response | Arm the element hook to auto-capture the next play                 |
-| `DISARM_CAPTURE`         | Background -> Content     | request/response | Cancel a pending arm                                               |
-| `ABORT_CAPTURE`          | Background -> Content     | request/response | Discard an armed capture a losing frame started                    |
-| `CAPTURE_CHUNK`          | Content -> Background     | request/response | Commit the next ordered audio chunk and acknowledge storage        |
-| `RECORDING_COMPLETE`     | Content -> Background     | proactive        | Finalize a capture ID and expected chunk count                     |
-| `RECORDING_ERROR`        | Content -> Background     | proactive        | Report a mid-capture failure                                       |
-| `ARMED_STARTED`          | Content -> Background     | proactive        | An armed frame auto-started capture on `play()`                    |
-| `LIST_RECORDINGS`        | App -> Background         | request/response | Query metadata (filter + sort)                                     |
-| `DELETE_RECORDING`       | App -> Background         | request/response | Delete metadata and stored audio, including chunks                 |
-| `GET_BLOB`               | App -> Background         | request/response | Fetch a blob for in-page playback                                  |
-| `EXPORT_RECORDING`       | App -> Background         | request/response | Run the export pipeline for one recording                          |
-| `TEST_START_RECORDING`   | Test bridge -> Background | request/response | E2E-only; stripped from production                                 |
-| `TEST_STOP_RECORDING`    | Test bridge -> Background | request/response | E2E-only; stripped from production                                 |
-| `TEST_ARM_RECORDING`     | Test bridge -> Background | request/response | E2E-only; stripped from production                                 |
-| `TEST_GET_LOGS`          | Test bridge -> Background | request/response | E2E-only; returns the background log buffer                        |
+| Message                  | Direction                 | Shape            | Purpose                                                     |
+| ------------------------ | ------------------------- | ---------------- | ----------------------------------------------------------- |
+| `GET_TAB_STATE`          | Popup -> Background       | request/response | Read tab state, error and committed recording progress      |
+| `TOGGLE_RECORDING`       | Popup -> Background       | request/response | One button: stop / disarm / start-now / arm, by state       |
+| `OPEN_APP`               | Popup -> Background       | proactive        | Open/focus the app tab, deep-linked to a section            |
+| `CHECK_MEDIA`            | Background -> Content     | request/response | "Is a media element playing in this frame?" (`{ playing }`) |
+| `START_CAPTURE`          | Background -> Content     | request/response | Start media-element (`captureStream`) capture               |
+| `START_MIRROR_CAPTURE`   | Background -> Content     | request/response | Start mirror capture of media the page cannot read          |
+| `START_WEBAUDIO_CAPTURE` | Background -> Content     | request/response | Start Web Audio capture                                     |
+| `STOP_CAPTURE`           | Background -> Content     | request/response | Stop the active recorder in the frame                       |
+| `ARM_CAPTURE`            | Background -> Content     | request/response | Arm the element hook to auto-capture the next play          |
+| `DISARM_CAPTURE`         | Background -> Content     | request/response | Cancel a pending arm                                        |
+| `ABORT_CAPTURE`          | Background -> Content     | request/response | Discard an armed capture a losing frame started             |
+| `CAPTURE_CHUNK`          | Content -> Background     | request/response | Commit the next ordered audio chunk and acknowledge storage |
+| `MIRROR_START`           | Content -> Background     | request/response | Start replaying and recording the page's media source       |
+| `MIRROR_SYNC`            | Content -> Background     | request/response | Report source, position and play state to the mirror        |
+| `MIRROR_STOP`            | Content -> Background     | request/response | Finish the mirror and return its `CaptureResult`            |
+| `MIRROR_ABORT`           | Content -> Background     | proactive        | Discard the mirror                                          |
+| `RECORDING_COMPLETE`     | Content -> Background     | proactive        | Finalize a capture ID and expected chunk count              |
+| `RECORDING_ERROR`        | Content -> Background     | proactive        | Report a mid-capture failure                                |
+| `ARMED_STARTED`          | Content -> Background     | proactive        | An armed frame auto-started capture on `play()`             |
+| `LIST_RECORDINGS`        | App -> Background         | request/response | Query metadata (filter + sort)                              |
+| `DELETE_RECORDING`       | App -> Background         | request/response | Delete metadata and stored audio, including chunks          |
+| `GET_BLOB`               | App -> Background         | request/response | Fetch a blob for in-page playback                           |
+| `EXPORT_RECORDING`       | App -> Background         | request/response | Run the export pipeline for one recording                   |
+| `TEST_START_RECORDING`   | Test bridge -> Background | request/response | E2E-only; stripped from production                          |
+| `TEST_STOP_RECORDING`    | Test bridge -> Background | request/response | E2E-only; stripped from production                          |
+| `TEST_ARM_RECORDING`     | Test bridge -> Background | request/response | E2E-only; stripped from production                          |
+| `TEST_GET_LOGS`          | Test bridge -> Background | request/response | E2E-only; returns the background log buffer                 |
 
 > Note: the background<->MAIN-world hooks do **not** use this bus. The MAIN
-> world cannot call `browser.*`, so the ISOLATED drivers (`WebAudioRecorder`,
-> `MediaElementRecorder`) and their MAIN-world hooks (`AudioContextHook`,
+> world cannot call `browser.*`, so the ISOLATED drivers (`PageRecorder`,
+> `MirrorRecorder`) and the MAIN-world hooks (`AudioContextHook`,
 > `MediaElementHook`) communicate with their own `window.postMessage` protocol
-> tagged `tab-audio-recorder` / `tab-audio-recorder-page`.
+> tagged `tab-audio-recorder` / `tab-audio-recorder-page`. The target origin is
+> `*` because sandboxed frames and `file://` pages have an opaque origin; the
+> messages only ever go to the same window.
 
 ## End-to-end flow of one recording
 
@@ -170,9 +177,9 @@ Orchestrator.startRecording(tabId)                (src/background/Orchestrator.t
    |     CHECK_MEDIA across frames -> first frame with media       |
    |     START_CAPTURE { bitrate, captureId } -> captureStream    |
    |                                                                |
-   |-- Strategy 2: Network stream (if no media element) -----------|
-   |     stream URL cached by webRequest sniffing                  |
-   |     START_NETWORK_CAPTURE { url, captureId } -> fetch        |
+   |-- Strategy 2: Mirror (if the page may not read that media) ---|
+   |     START_MIRROR_CAPTURE { bitrate, captureId }               |
+   |     -> MIRROR_START -> muted replay in the background         |
    |                                                                |
    |-- Strategy 3: Web Audio (if neither) -------------------------|
    |     START_WEBAUDIO_CAPTURE { bitrate, captureId } -> tap     |
@@ -201,8 +208,7 @@ Orchestrator.saveRecording(tabId, frameId, result) (verifies current owner)
 ```
 
 `startInFrame` creates metadata/session ownership before each start or arm
-command. MediaRecorder strategies choose supported WebM/Opus or Ogg; the network
-strategy preserves the response's raw audio bytes. Original export retains that
+command. Every strategy records WebM/Opus. Original export retains that
 format without decoding; WAV/MP3 conversion is optional and still decodes the
 full recording. New/reset settings default to Original. See
 [storage-and-export.md](storage-and-export.md).

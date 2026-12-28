@@ -36,7 +36,10 @@ export const DEFAULT_SETTINGS: Settings = {
   verboseLogging: false,
 };
 
-export const BITRATE_OPTIONS = [64_000, 96_000, 128_000, 192_000, 256_000] as const;
+/** 510 kbps is the most Opus fits in the 20 ms frames Firefox encodes. */
+export const BITRATE_OPTIONS = [
+  64_000, 96_000, 128_000, 192_000, 256_000, 320_000, 510_000,
+] as const;
 
 const STORAGE_KEY = 'settings';
 

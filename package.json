@@ -1,6 +1,6 @@
 {
   "name": "tab-audio-recorder",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Firefox extension to record browser tab audio for sampling",
   "private": true,
   "type": "module",

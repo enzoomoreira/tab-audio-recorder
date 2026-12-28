@@ -7,6 +7,7 @@ import type {
   RecordingMetadata,
   Recording,
   CaptureResult,
+  ContentToBgMessage,
   ActionResult,
   RecordingFilter,
   SortOptions,
@@ -33,18 +34,15 @@ export async function discardCapture(id: string): Promise<void> {
 export async function appendCapture(
   tabId: number,
   frameId: number,
-  payload: { captureId: string; sequence: number; blob: Blob; endedAt: number; startedAt: number },
+  payload: Extract<ContentToBgMessage, { type: 'CAPTURE_CHUNK' }>['payload'],
 ): Promise<ActionResult> {
+  const { captureId, sequence, blob, startedAt, endedAt, durationMs } = payload;
   try {
-    await repository.append(
-      payload.captureId,
-      tabId,
-      frameId,
-      payload.sequence,
-      payload.blob,
-      payload.endedAt,
-      payload.startedAt,
-    );
+    await repository.append(captureId, tabId, frameId, sequence, blob, {
+      startedAt,
+      endedAt,
+      durationMs,
+    });
     return { ok: true };
   } catch (error) {
     return {
@@ -89,7 +87,7 @@ export async function beginCapture(tabId: number, frameId: number): Promise<stri
     const tab = await browser.tabs.get(tabId);
     url = tab.url ?? 'unknown';
     title = tab.title ?? 'Unknown';
-    host = new URL(url).hostname;
+    host = new URL(url).hostname || 'local-file';
   } catch {
     logger.warn('Could not read tab metadata for', tabId);
   }
@@ -120,7 +118,12 @@ export async function saveCapture(
   result: CaptureResult,
 ): Promise<ActionResult> {
   try {
-    await repository.finalize(result.captureId, tabId, frameId, result.chunkCount, result.endedAt);
+    const { captureId, chunkCount, startedAt, endedAt, durationMs } = result;
+    await repository.finalize(captureId, tabId, frameId, chunkCount, {
+      startedAt,
+      endedAt,
+      durationMs,
+    });
     logger.info('Saved recording', result.captureId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -165,7 +168,12 @@ export async function exportRecording(recording: Recording): Promise<ActionResul
     encoded = await encodeForExport(recording.blob, format, {
       mp3Kbps: Math.round(settings.bitrate / 1000),
     });
-    path = buildDownloadPath(settings.filenameTemplate, recording.metadata, encoded.extension, settings.exportSubfolder);
+    path = buildDownloadPath(
+      settings.filenameTemplate,
+      recording.metadata,
+      encoded.extension,
+      settings.exportSubfolder,
+    );
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     logger.error('Encoding failed:', error);

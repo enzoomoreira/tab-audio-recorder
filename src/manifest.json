@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tab Audio Recorder",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Record audio from browser tabs for sampling",
   "icons": {
     "48": "icons/icon.svg",
@@ -17,8 +17,11 @@
       }
     }
   },
-  "permissions": ["tabs", "webRequest", "webNavigation", "storage", "downloads", "alarms"],
+  "permissions": ["tabs", "webNavigation", "storage", "downloads", "alarms"],
   "host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'"
+  },
   "background": {
     "scripts": ["background/index.ts"],
     "type": "module"
@@ -29,13 +32,15 @@
       "js": ["content/AudioContextHook.ts", "content/MediaElementHook.ts"],
       "run_at": "document_start",
       "all_frames": true,
+      "match_origin_as_fallback": true,
       "world": "MAIN"
     },
     {
       "matches": ["<all_urls>"],
       "js": ["content/index.ts"],
       "run_at": "document_idle",
-      "all_frames": true
+      "all_frames": true,
+      "match_origin_as_fallback": true
     }
   ],
   "action": {

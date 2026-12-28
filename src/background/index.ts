@@ -13,10 +13,10 @@ import {
   onFrameNavigated,
   clearTab,
   hydrate,
-  onMediaURLDetected,
   receiveChunk,
 } from './Orchestrator';
 import { listRecordings, deleteRecording, getBlob, exportRecordingById } from './RecordingsService';
+import { startMirror, syncMirror, stopMirror, abortMirror } from './MirrorPlayer';
 import { createLogger, setVerbose, getLogBuffer } from '../shared/Logger';
 import { getSettings, onSettingsChanged } from '../shared/Settings';
 import type { InboundMessage, AppSection } from '../types';
@@ -85,6 +85,22 @@ browser.runtime.onMessage.addListener(
             ? { ok: false, error: 'Audio chunks must come from a recording tab.' }
             : receiveChunk(tabId, sender.frameId ?? 0, message.payload);
         }
+        case 'MIRROR_START': {
+          const { captureId, bitrate, snapshot } = message.payload;
+          const tabId = sender.tab?.id;
+          return tabId == null
+            ? { ok: false, error: 'Mirror capture must come from a recording tab.' }
+            : startMirror(tabId, sender.frameId ?? 0, captureId, bitrate, snapshot);
+        }
+        case 'MIRROR_SYNC':
+          return syncMirror(message.payload.captureId, message.payload.snapshot);
+
+        case 'MIRROR_STOP':
+          return stopMirror(message.payload.captureId);
+
+        case 'MIRROR_ABORT':
+          return abortMirror(message.payload.captureId);
+
         case 'RECORDING_COMPLETE': {
           const tabId = sender.tab?.id;
           if (tabId != null) {
@@ -184,20 +200,6 @@ browser.webNavigation.onCommitted.addListener((details) => {
     onFrameNavigated(details.tabId, details.frameId);
   });
 });
-
-// --- webRequest: detect audio stream URLs by Content-Type ---
-browser.webRequest.onHeadersReceived.addListener(
-  (details) => {
-    if (details.tabId <= 0) return;
-    const ct =
-      details.responseHeaders?.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '';
-    if (ct.startsWith('audio/') || ct.includes('mpegURL') || ct.includes('ogg')) {
-      void ready.then(() => onMediaURLDetected(details.tabId, details.frameId, details.url));
-    }
-  },
-  { urls: ['<all_urls>'] },
-  ['responseHeaders'],
-);
 
 // --- Hotkey: record-toggle ---
 // Same logic as the popup button: stop / disarm / start-now / arm, decided from

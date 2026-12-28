@@ -123,6 +123,7 @@ async function captureResult(
     blob: new Blob(['audio-bytes'], { type: result.mimeType }),
     startedAt: result.startedAt,
     endedAt: result.endedAt,
+    durationMs: result.durationMs,
   });
   return result;
 }

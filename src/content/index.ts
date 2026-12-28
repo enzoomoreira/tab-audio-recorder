@@ -1,7 +1,8 @@
-import { MediaElementRecorder } from './MediaElementRecorder';
-import { NetworkRecorder } from './NetworkRecorder';
-import { WebAudioRecorder } from './WebAudioRecorder';
-import { createLogger } from '../shared/Logger';
+import { CrossOriginError, PageRecorder } from './PageRecorder';
+import { MirrorRecorder } from './MirrorRecorder';
+import { createLogger, setVerbose } from '../shared/Logger';
+import { getSettings, onSettingsChanged } from '../shared/Settings';
+import { postToPage } from './pageBridge';
 import type { BgToContentMessage, IRecorder, ActionResult } from '../types';
 
 const logger = createLogger('Content');
@@ -13,20 +14,28 @@ if (WIN.__tabAudioRecorderLoaded) {
 } else {
   WIN.__tabAudioRecorderLoaded = true;
 
+  function applyLogging(enabled: boolean): void {
+    setVerbose(enabled);
+    postToPage({ type: 'SET_LOGGING' });
+    logger.debug('Verbose logging enabled', { origin: location.origin });
+  }
+
+  const loggingReady = getSettings().then((settings): void => {
+    applyLogging(settings.verboseLogging);
+  });
+  onSettingsChanged((settings): void => applyLogging(settings.verboseLogging));
+
   let activeRecorder: IRecorder | null = null;
   let activeCaptureId: string | null = null;
-  // A media-element recorder waiting for the next play() to auto-start. Distinct
-  // from activeRecorder: it is not yet recording, only armed. Promoted to
-  // activeRecorder once it fires.
-  let armedRecorder: MediaElementRecorder | null = null;
-  let armedCaptureId: string | null = null;
+  // Recorders waiting for eligible playback to auto-start. Distinct from
+  // activeRecorder: they are not recording yet. The one that fires is promoted.
+  let armed: { captureId: string; recorders: PageRecorder[] } | null = null;
 
-  // Wire a recorder's spontaneous-error callback so a mid-capture failure
-  // (not triggered by stop) clears local state and notifies the background.
-  function wireErrors(
-    rec: IRecorder & { onError: ((reason: string) => void) | null },
-    captureId: string,
-  ): void {
+  // Make a started recorder the active one. A failure mid-capture (not triggered
+  // by stop) clears local state and notifies the background.
+  function activate(rec: IRecorder, captureId: string): void {
+    activeRecorder = rec;
+    activeCaptureId = captureId;
     rec.onError = (reason) => {
       logger.error('Recorder errored mid-capture:', reason);
       if (activeRecorder === rec) {
@@ -37,156 +46,135 @@ if (WIN.__tabAudioRecorderLoaded) {
     };
   }
 
-  browser.runtime.onMessage.addListener(
-    (message: BgToContentMessage): Promise<unknown> | undefined => {
-      if (message.type === 'CHECK_MEDIA') {
-        return new MediaElementRecorder()
-          .probe()
-          .then((r) => ({ found: r.found, playing: r.playing }));
+  browser.runtime.onMessage.addListener(async (message: BgToContentMessage): Promise<unknown> => {
+    await loggingReady;
+    logger.debug('Capture command', {
+      type: message.type,
+      captureId:
+        'payload' in message && 'captureId' in message.payload
+          ? message.payload.captureId
+          : undefined,
+      activeCaptureId,
+      armedCaptureId: armed?.captureId,
+    });
+    if (message.type === 'CHECK_MEDIA') {
+      return new PageRecorder('EL_').probe().then((playing) => ({ playing }));
+    }
+
+    if (message.type === 'START_CAPTURE') {
+      const { bitrate, captureId } = message.payload;
+      return handleStart(new PageRecorder('EL_'), bitrate, captureId);
+    }
+
+    if (message.type === 'START_MIRROR_CAPTURE') {
+      const { bitrate, captureId } = message.payload;
+      return handleStart(new MirrorRecorder(), bitrate, captureId);
+    }
+
+    if (message.type === 'START_WEBAUDIO_CAPTURE') {
+      return handleStartWebAudio(message.payload.bitrate, message.payload.captureId);
+    }
+
+    if (message.type === 'STOP_CAPTURE') {
+      if (message.payload.captureId !== activeCaptureId)
+        return Promise.resolve({ ok: false, error: 'Recording session is no longer active.' });
+      return handleStop();
+    }
+
+    if (message.type === 'ARM_CAPTURE') {
+      return Promise.resolve(handleArm(message.payload.bitrate, message.payload.captureId));
+    }
+
+    if (message.type === 'DISARM_CAPTURE') {
+      if (message.payload.captureId === armed?.captureId) disarm();
+      return Promise.resolve({ ok: true });
+    }
+
+    if (message.type === 'ABORT_CAPTURE') {
+      if (message.payload.captureId === activeCaptureId) {
+        activeRecorder?.abort();
+        activeRecorder = null;
+        activeCaptureId = null;
       }
+      if (message.payload.captureId === armed?.captureId) disarm();
+      return Promise.resolve({ ok: true });
+    }
 
-      if (message.type === 'START_CAPTURE') {
-        return handleStartDOM(message.payload.bitrate, message.payload.captureId);
-      }
+    return undefined;
+  });
 
-      if (message.type === 'START_NETWORK_CAPTURE') {
-        return handleStartNetwork(message.payload.url, message.payload.captureId);
-      }
-
-      if (message.type === 'START_WEBAUDIO_CAPTURE') {
-        return handleStartWebAudio(message.payload.bitrate, message.payload.captureId);
-      }
-
-      if (message.type === 'STOP_CAPTURE') {
-        if (message.payload.captureId !== activeCaptureId)
-          return Promise.resolve({ ok: false, error: 'Recording session is no longer active.' });
-        return handleStop();
-      }
-
-      if (message.type === 'ARM_CAPTURE') {
-        return Promise.resolve(handleArm(message.payload.bitrate, message.payload.captureId));
-      }
-
-      if (message.type === 'DISARM_CAPTURE') {
-        if (message.payload.captureId !== armedCaptureId) return Promise.resolve({ ok: true });
-        armedRecorder?.disarm();
-        armedRecorder = null;
-        armedCaptureId = null;
-        return Promise.resolve({ ok: true });
-      }
-
-      if (message.type === 'ABORT_CAPTURE') {
-        if (
-          message.payload.captureId === activeCaptureId &&
-          activeRecorder instanceof MediaElementRecorder
-        ) {
-          activeRecorder.abort();
-          activeRecorder = null;
-          activeCaptureId = null;
-        }
-        if (message.payload.captureId === armedCaptureId) {
-          armedRecorder?.disarm();
-          armedRecorder = null;
-          armedCaptureId = null;
-        }
-        return Promise.resolve({ ok: true });
-      }
-
-      return undefined;
-    },
-  );
-
-  async function handleStartDOM(bitrate: number, captureId: string): Promise<ActionResult> {
+  async function handleStart(
+    rec: IRecorder,
+    bitrate: number,
+    captureId: string,
+  ): Promise<ActionResult> {
     if (activeRecorder?.isRecording()) {
       return { ok: false, error: 'Already recording' };
     }
     try {
-      const rec = new MediaElementRecorder();
       await rec.start(bitrate, captureId);
-      activeRecorder = rec;
-      activeCaptureId = captureId;
-      wireErrors(rec, captureId);
+      activate(rec, captureId);
       return { ok: true };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      logger.error('DOM capture start failed:', error);
-      return { ok: false, error };
+      logger.error('Capture start failed:', error);
+      return { ok: false, error, crossOrigin: err instanceof CrossOriginError };
     }
   }
 
-  // Arms a media-element recorder. Capture does not start now -- the MAIN-world
-  // hook starts it synchronously on the next play() and signals back via
-  // onArmFired, at which point the recorder becomes the active one and the
-  // background is told to flip the tab to 'recording'.
+  // Arms both page hooks. Capture does not start now -- the first hook to see
+  // eligible playback starts it and signals back via onArmFired, at which point
+  // its recorder becomes the active one, the other is disarmed and the background
+  // is told to flip the tab to 'recording'.
   function handleArm(bitrate: number, captureId: string): ActionResult {
     if (activeRecorder?.isRecording()) {
       return { ok: false, error: 'Already recording' };
     }
-    armedRecorder?.disarm();
-    const rec = new MediaElementRecorder();
-    rec.onArmFired = () => {
-      activeRecorder = rec;
-      activeCaptureId = captureId;
-      armedRecorder = null;
-      armedCaptureId = null;
-      wireErrors(rec, captureId);
+    disarm();
+    const recorders = [new PageRecorder('EL_'), new PageRecorder('WA_')];
+    armed = { captureId, recorders };
+    const announceStart = (): void => {
       void browser.runtime.sendMessage({ type: 'ARMED_STARTED', payload: { captureId } });
     };
-    rec.onArmFailed = (reason) => {
-      if (armedRecorder === rec) {
-        armedRecorder = null;
-        armedCaptureId = null;
-      }
-      void browser.runtime.sendMessage({ type: 'RECORDING_ERROR', payload: { reason, captureId } });
-    };
-    armedRecorder = rec;
-    armedCaptureId = captureId;
-    rec.arm(bitrate, captureId);
+    for (const rec of recorders) {
+      rec.onArmFired = () => {
+        disarm(rec);
+        activate(rec, captureId);
+        announceStart();
+      };
+      rec.onArmFailed = async (reason, crossOrigin) => {
+        disarm(rec);
+        const result: ActionResult = crossOrigin
+          ? await handleStart(new MirrorRecorder(), bitrate, captureId)
+          : { ok: false, error: reason };
+        if (result.ok) announceStart();
+        else
+          void browser.runtime.sendMessage({
+            type: 'RECORDING_ERROR',
+            payload: { reason: result.error, captureId },
+          });
+      };
+      rec.arm(bitrate, captureId);
+    }
     return { ok: true };
   }
 
-  async function handleStartNetwork(url: string, captureId: string): Promise<ActionResult> {
-    if (activeRecorder?.isRecording()) {
-      return { ok: false, error: 'Already recording' };
-    }
-    try {
-      const rec = new NetworkRecorder();
-      await rec.start(url, captureId);
-      activeRecorder = rec;
-      activeCaptureId = captureId;
-      wireErrors(rec, captureId);
-      return { ok: true };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      logger.error('Network capture start failed:', error);
-      return { ok: false, error };
-    }
+  /** Cancel the pending arm, except for the recorder that already fired. */
+  function disarm(fired?: PageRecorder): void {
+    for (const rec of armed?.recorders ?? []) if (rec !== fired) rec.disarm();
+    armed = null;
   }
 
   async function handleStartWebAudio(bitrate: number, captureId: string): Promise<ActionResult> {
-    if (activeRecorder?.isRecording()) {
-      return { ok: false, error: 'Already recording' };
+    const rec = new PageRecorder('WA_');
+    if (!(await rec.probe())) {
+      return {
+        ok: false,
+        armable: true,
+        error: 'No active Web Audio output detected on this page',
+      };
     }
-    try {
-      const rec = new WebAudioRecorder();
-      const hasContexts = await rec.probe();
-      if (!hasContexts) {
-        return {
-          ok: false,
-          armable: true,
-          error: 'No active Web Audio output detected on this page',
-        };
-      }
-      await rec.start(bitrate, captureId);
-      activeRecorder = rec;
-      activeCaptureId = captureId;
-      wireErrors(rec, captureId);
-      return { ok: true };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      logger.error('WebAudio capture start failed:', error);
-      return { ok: false, error };
-    }
+    return handleStart(rec, bitrate, captureId);
   }
 
   async function handleStop(): Promise<ActionResult> {
@@ -197,6 +185,7 @@ if (WIN.__tabAudioRecorderLoaded) {
     const recorder = activeRecorder;
     try {
       const result = await recorder.stop();
+      logger.debug('Capture completed', result);
       if (activeRecorder === recorder) {
         activeRecorder = null;
         activeCaptureId = null;
@@ -219,12 +208,15 @@ if (WIN.__tabAudioRecorderLoaded) {
     }
   }
 
-  // Test bridge: E2E-builds only, localhost-only. Lets specs trigger START/STOP
+  // Test bridge: E2E-builds only, localhost and local files only. Lets specs trigger START/STOP
   // via dispatchEvent without needing the popup UI. The outer `__TEST_BRIDGE__`
   // check is replaced by Vite at build time -- production builds (where
   // VITE_TEST_BRIDGE is not set) strip the entire block as dead code, so no
   // localhost page can ever reach the background via this path.
-  if (__TEST_BRIDGE__ && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+  if (
+    __TEST_BRIDGE__ &&
+    (['127.0.0.1', 'localhost'].includes(location.hostname) || location.protocol === 'file:')
+  ) {
     window.addEventListener('tab-audio-recorder-cmd', (event) => {
       const detail = (event as CustomEvent).detail;
       if (detail === 'START') {

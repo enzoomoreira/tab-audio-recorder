@@ -1,4 +1,5 @@
 import type {
+  CaptureTiming,
   IRepository,
   Recording,
   RecordingMetadata,
@@ -6,6 +7,7 @@ import type {
   SortOptions,
 } from '../types';
 import { createLogger } from './Logger';
+import { withDuration } from './webmDuration';
 
 const DB_NAME = 'tab-audio-recorder';
 const DB_VERSION = 2;
@@ -130,22 +132,18 @@ export class IndexedDBRepository implements IRepository {
     frameId: number,
     sequence: number,
     blob: Blob,
-    endedAt: number,
-    startedAt: number,
+    timing: CaptureTiming,
   ): Promise<void> {
     await this.mutate(id, (existing, tx) => {
       const metadata = requireOwner(existing, tabId, frameId);
       if (sequence !== metadata.nextSequence)
         throw new Error('Recording chunk arrived out of order');
-      const captureStartedAt = sequence === 0 ? startedAt : metadata.startedAt;
       tx.objectStore(STORE_CHUNKS).add({ id, sequence, blob });
       tx.objectStore(STORE_META).put({
         ...metadata,
         nextSequence: sequence + 1,
         sizeBytes: metadata.sizeBytes + blob.size,
-        endedAt,
-        startedAt: captureStartedAt,
-        durationMs: Math.max(0, endedAt - captureStartedAt),
+        ...timing,
         mimeType: metadata.mimeType || blob.type,
       });
     });
@@ -156,7 +154,7 @@ export class IndexedDBRepository implements IRepository {
     tabId: number,
     frameId: number,
     chunkCount: number,
-    endedAt: number,
+    timing: CaptureTiming,
   ): Promise<RecordingMetadata> {
     return this.mutate(id, (existing, tx) => {
       const metadata = requireOwner(existing, tabId, frameId);
@@ -164,9 +162,8 @@ export class IndexedDBRepository implements IRepository {
         throw new Error('Recording is empty or has missing chunks');
       const complete: RecordingMetadata = {
         ...metadata,
+        ...timing,
         status: 'complete',
-        endedAt,
-        durationMs: Math.max(0, endedAt - metadata.startedAt),
       };
       tx.objectStore(STORE_META).put(complete);
       return complete;
@@ -220,7 +217,8 @@ export class IndexedDBRepository implements IRepository {
     rows = rows.filter((metadata) => metadata.status !== 'recording' || metadata.sizeBytes > 0);
 
     if (filter?.host) {
-      rows = rows.filter((r) => r.sourceHost === filter.host);
+      const host = filter.host.toLowerCase();
+      rows = rows.filter((r) => r.sourceHost.includes(host));
     }
     if (filter?.dateFrom != null) {
       rows = rows.filter((r) => r.startedAt >= filter.dateFrom!);
@@ -267,14 +265,14 @@ export class IndexedDBRepository implements IRepository {
       req<StoredChunk[]>(tx.objectStore(STORE_CHUNKS).index('id').getAll(IDBKeyRange.only(id))),
     ]);
     if (!meta) return null;
-    if (blobEntry) return { metadata: meta, blob: blobEntry.blob };
+    if (blobEntry) {
+      return { metadata: meta, blob: await withDuration(blobEntry.blob, meta.durationMs) };
+    }
     if (!chunks.length) return null;
-    return {
-      metadata: meta,
-      blob: new Blob(
-        chunks.map((chunk) => chunk.blob),
-        { type: meta.mimeType },
-      ),
-    };
+    const blob = new Blob(
+      chunks.map((chunk) => chunk.blob),
+      { type: meta.mimeType },
+    );
+    return { metadata: meta, blob: await withDuration(blob, meta.durationMs) };
   }
 }

@@ -42,11 +42,14 @@ armed/recording/processing -> idle capture error, tab closed, recording frame na
 ```
 
 - **idle** — nothing happening; the popup shows "Ready".
-- **armed** — every frame's element hook is primed to auto-capture the next media
-  element that plays; capture has not started yet. The popup shows "Armed —
-  waiting for audio" and a toolbar badge marks it. The next `play()` starts capture
-  in the page, and the winning frame reports `ARMED_STARTED`, moving the tab to
-  `recording`. Only the media-element strategy is armable.
+- **armed** — every frame's element hook is primed to auto-capture an eligible
+  media element; capture has not started yet. The popup shows "Armed —
+  waiting for audio" and a toolbar badge marks it. Playback and volume events
+  trigger capture when the element is unpaused, unmuted, has positive volume and
+  `readyState >= 2`; muted playback keeps the arm pending. These are element-state
+  checks, not audio-sample analysis or browser/OS mute detection. The winning
+  frame reports `ARMED_STARTED`, moving the tab to `recording`.
+  Only the media-element strategy is armable.
 - **recording** — a recorder is active in `activeFrame(tabId)`. The popup polls
   committed progress every two seconds and shows saved-through duration and bytes.
 - **processing** — stop was requested and pending chunk writes are draining, or
@@ -69,16 +72,15 @@ cannot clear the winner's active recording.
 
 ## SessionState (`src/shared/SessionState.ts`)
 
-Holds six maps and writes through to `storage.session` on every mutation:
+Holds five maps and writes through to `storage.session` on every mutation:
 
-| Map             | Key -> Value                    | Purpose                                         |
-| --------------- | ------------------------------- | ----------------------------------------------- |
-| `tabStates`     | tabId -> state                  | The state machine above                         |
-| `activeFrames`  | tabId -> frameId                | Which frame the active recorder is in           |
-| `tabStreamURLs` | tabId -> (frameId -> url)       | Audio stream URLs sniffed by `webRequest`       |
-| `deadlines`     | tabId -> timestamp in ms        | Recording limit or stop watchdog deadline       |
-| `errors`        | tabId -> message                | Capture/save failure exposed by `GET_TAB_STATE` |
-| `captures`      | tabId -> (frameId -> captureId) | Ownership of allocated capture sessions         |
+| Map            | Key -> Value                    | Purpose                                         |
+| -------------- | ------------------------------- | ----------------------------------------------- |
+| `tabStates`    | tabId -> state                  | The state machine above                         |
+| `activeFrames` | tabId -> frameId                | Which frame the active recorder is in           |
+| `deadlines`    | tabId -> timestamp in ms        | Recording limit or stop watchdog deadline       |
+| `errors`       | tabId -> message                | Capture/save failure exposed by `GET_TAB_STATE` |
+| `captures`     | tabId -> (frameId -> captureId) | Ownership of allocated capture sessions         |
 
 `storage.session` is **in-memory and cleared on browser restart** — which is
 exactly the lifetime of an in-flight recording, so it is the right backing store.
@@ -113,7 +115,8 @@ local timers alone cannot. Alarm delivery is not an exact timing guarantee.
   error. The stop watchdog is canceled when saving starts, so it does not apply
   a 30-second limit to export conversion.
 - **Max-duration timer.** Armed at record start only if
-  `settings.maxDurationSec > 0`. On expiry it calls the normal `stopRecording`
+  `settings.maxDurationSec > 0`. Limits beyond what `setTimeout` can hold (about
+  24 days) rely on the alarm alone. On expiry it calls the normal `stopRecording`
   path, so the auto-stop behaves identically to a user clicking Stop — and works
   uniformly across all three capture strategies. It limits duration and storage
   use; capture itself now uses bounded pending chunk queues.
@@ -134,9 +137,13 @@ Cleanup is performed by these paths:
 - **`browser.webNavigation.onCommitted` on the top or active frame** — navigating away
   destroys the content script (and any in-flight `MediaRecorder`), so the
   orchestrator must not keep believing the tab is recording. Navigation of
-  another iframe removes its cached stream URL without clearing the recording.
-- **`clearTab`** schedules interruption of its capture sessions, cancels local
-  timers and the browser alarm, and drops the tab's entries from all six maps.
+  another iframe does not clear the recording.
+- **Mirror captures** live in background memory. The page reports its playback at
+  least once per second, which also keeps the event page awake. If the background
+  restarts anyway, the next report is refused and the recording ends as
+  interrupted with its committed audio.
+- **`clearTab`** stops any mirror, schedules interruption of its capture sessions, cancels local
+  timers and the browser alarm, and drops the tab's entries from all five maps.
   Failure paths then retain their error message. Completed sessions remain complete;
   nonempty unfinished sessions retain committed chunks, and empty sessions are removed.
 

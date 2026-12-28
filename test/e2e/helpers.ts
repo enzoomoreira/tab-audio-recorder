@@ -1,4 +1,4 @@
-import type { WebDriver } from 'selenium-webdriver';
+import { By, until, type WebDriver } from 'selenium-webdriver';
 import { writeFileSync, mkdirSync } from 'fs';
 import { resolve } from 'path';
 import { extensionBaseUrl } from './fixture';
@@ -66,6 +66,79 @@ export async function waitForRecording(
     await new Promise((r) => setTimeout(r, 500));
   }
   return null;
+}
+
+/** Pick a bitrate in the settings page, as the user does. */
+export async function chooseBitrate(driver: WebDriver, bitrate: number): Promise<void> {
+  await driver.get(`${await extensionBaseUrl(driver)}/app/index.html#settings`);
+  await driver
+    .wait(until.elementLocated(By.css(`#bitrate option[value="${bitrate}"]`)), 5000)
+    .click();
+  await new Promise((r) => setTimeout(r, 1000));
+}
+
+export interface RecordingAnalysis {
+  status: string;
+  sizeBytes: number;
+  durationMs: number;
+  decodedSec: number;
+  /** Dominant frequency of each full second, rounded to 10 Hz; 0 for silence. */
+  tones: number[];
+}
+
+/** Play the newest recording in the manager, drag its seek bar and read where it lands. */
+export async function seekInManager(
+  driver: WebDriver,
+  fraction: number,
+): Promise<{ before: string; after: string }> {
+  await driver.get(`${await extensionBaseUrl(driver)}/app/index.html#recordings`);
+  const button = await driver.wait(until.elementLocated(By.css('.player__btn')), 5000);
+  await button.click();
+  await new Promise((r) => setTimeout(r, 1000));
+  return driver.executeScript(
+    `return (async () => {
+      const bar = document.querySelector('.player__scrubber');
+      const time = document.querySelector('.player__time');
+      const before = time.textContent;
+      bar.dispatchEvent(new MouseEvent('mousedown'));
+      bar.value = String(1000 * arguments[0]);
+      bar.dispatchEvent(new Event('input'));
+      bar.dispatchEvent(new Event('change'));
+      await new Promise((r) => setTimeout(r, 1000));
+      return { before, after: time.textContent };
+    })();`,
+    fraction,
+  );
+}
+
+/** Decode the newest saved recording and describe what can be heard in it. */
+export async function analyzeRecording(driver: WebDriver): Promise<RecordingAnalysis | null> {
+  await driver.get(`${await extensionBaseUrl(driver)}/app/index.html`);
+  return driver.executeScript<RecordingAnalysis | null>(`
+    return (async () => {
+      const [last] = await browser.runtime.sendMessage({ type: 'LIST_RECORDINGS', payload: {} });
+      if (!last) return null;
+      const blob = await browser.runtime.sendMessage({ type: 'GET_BLOB', payload: { id: last.id } });
+      const context = new AudioContext();
+      const audio = await context.decodeAudioData(await blob.arrayBuffer());
+      await context.close();
+      const samples = audio.getChannelData(0);
+      const tones = [];
+      for (let start = 0; start + audio.sampleRate <= samples.length; start += audio.sampleRate) {
+        const second = samples.subarray(start, start + audio.sampleRate);
+        const audible = second.some((value) => Math.abs(value) > 0.02);
+        let crossings = 0;
+        for (let i = 1; i < second.length; i++) if (second[i - 1] <= 0 && second[i] > 0) crossings++;
+        tones.push(audible ? Math.round(crossings / 10) * 10 : 0);
+      }
+      return {
+        status: last.status,
+        durationMs: last.durationMs,
+        sizeBytes: last.sizeBytes,
+        decodedSec: audio.duration,
+        tones,
+      };
+    })();`);
 }
 
 /**

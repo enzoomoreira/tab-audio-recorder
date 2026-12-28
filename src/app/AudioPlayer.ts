@@ -58,6 +58,7 @@ function fmtSec(sec: number): string {
  * URL on demand (typically wrapping an IndexedDB fetch).
  */
 export class AudioPlayer {
+  private static activePlayer: AudioPlayer | null = null;
   private audio = new Audio();
   private btn: HTMLButtonElement;
   private scrubber: HTMLInputElement;
@@ -89,7 +90,7 @@ export class AudioPlayer {
 
   destroy(): void {
     this.destroyed = true;
-    this.audio.pause();
+    this.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
   }
@@ -123,18 +124,35 @@ export class AudioPlayer {
   }
 
   private async handleToggle(): Promise<void> {
-    const loaded = await this.ensureLoaded();
-    if (!loaded || this.destroyed) return;
-
-    if (this.audio.paused) {
-      try {
-        await this.audio.play();
-      } catch (err) {
-        this.showError(err);
-      }
-    } else {
-      this.audio.pause();
+    if (this.destroyed) return;
+    if (!this.audio.paused) {
+      this.pause();
+      return;
     }
+
+    AudioPlayer.activePlayer?.pause();
+    AudioPlayer.activePlayer = this;
+
+    const loaded = await this.ensureLoaded();
+    // A newer selection owns playback even if this blob finishes loading later.
+    if (this.destroyed || AudioPlayer.activePlayer !== this) return;
+    if (!loaded) {
+      this.pause();
+      return;
+    }
+
+    try {
+      await this.audio.play();
+    } catch (err) {
+      if (AudioPlayer.activePlayer !== this) return;
+      this.pause();
+      this.showError(err);
+    }
+  }
+
+  private pause(): void {
+    this.audio.pause();
+    if (AudioPlayer.activePlayer === this) AudioPlayer.activePlayer = null;
   }
 
   private async ensureLoaded(): Promise<boolean> {

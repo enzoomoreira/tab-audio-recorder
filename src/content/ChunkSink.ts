@@ -1,5 +1,8 @@
-import { onPageMessage, postToPage } from './pageBridge';
-import type { ActionResult } from '../types';
+import { onPageMessage, postToPage, type HookPrefix } from './pageBridge';
+import type { ActionResult, CaptureTiming } from '../types';
+import { createLogger } from '../shared/Logger';
+
+const logger = createLogger('ChunkSink');
 
 const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const MAX_PENDING_CHUNKS = 16;
@@ -11,13 +14,14 @@ export class ChunkSink {
   private pendingBytes = 0;
   private pendingCount = 0;
   private nextSequence = 0;
+  private totalBytes = 0;
   private failure: Error | null = null;
   private disposed = false;
   private removeListener: (() => void) | null = null;
 
   constructor(readonly captureId: string) {}
 
-  write(sequence: number, blob: Blob, endedAt: number, startedAt: number): Promise<void> {
+  write(sequence: number, blob: Blob, timing: CaptureTiming): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('Capture cancelled'));
     if (this.failure) return Promise.reject(this.failure);
     if (
@@ -41,7 +45,7 @@ export class ChunkSink {
         const result = await Promise.race([
           browser.runtime.sendMessage({
             type: 'CAPTURE_CHUNK',
-            payload: { captureId: this.captureId, sequence, blob, endedAt, startedAt },
+            payload: { captureId: this.captureId, sequence, blob, ...timing },
           }) as Promise<ActionResult>,
           new Promise<never>((_, reject): void => {
             timer = setTimeout(
@@ -51,6 +55,14 @@ export class ChunkSink {
           }),
         ]);
         if (!result?.ok) throw new Error(result?.error ?? 'Recording chunk could not be saved');
+        this.totalBytes += blob.size;
+        if (sequence === 0) {
+          logger.debug('First chunk committed', {
+            captureId: this.captureId,
+            bytes: blob.size,
+            elapsedMs: timing.endedAt - timing.startedAt,
+          });
+        }
       } finally {
         clearTimeout(timer);
       }
@@ -58,6 +70,13 @@ export class ChunkSink {
     this.tail = write
       .catch((error: unknown): void => {
         this.failure = error instanceof Error ? error : new Error(String(error));
+        logger.error('Chunk storage failed', {
+          captureId: this.captureId,
+          sequence,
+          pendingCount: this.pendingCount,
+          pendingBytes: this.pendingBytes,
+          error: this.failure.message,
+        });
       })
       .finally((): void => {
         this.pendingCount--;
@@ -66,17 +85,12 @@ export class ChunkSink {
     return write;
   }
 
-  listen(prefix: string): void {
-    this.removeListener = onPageMessage<{
-      type?: string;
-      captureId: string;
-      sequence: number;
-      blob: Blob;
-      endedAt: number;
-      startedAt: number;
-    }>(`${prefix}CHUNK`, (chunk): void => {
+  listen(prefix: HookPrefix): void {
+    type Chunk = { type?: string; captureId: string; sequence: number; blob: Blob } & CaptureTiming;
+    this.removeListener = onPageMessage<Chunk>(`${prefix}CHUNK`, (chunk): void => {
       if (chunk.captureId !== this.captureId) return;
-      void this.write(chunk.sequence, chunk.blob, chunk.endedAt, chunk.startedAt).then(
+      const { startedAt, endedAt, durationMs } = chunk;
+      void this.write(chunk.sequence, chunk.blob, { startedAt, endedAt, durationMs }).then(
         (): void =>
           postToPage({
             type: `${prefix}CHUNK_ACK`,
@@ -100,6 +114,11 @@ export class ChunkSink {
     await this.tail;
     if (this.failure) throw this.failure;
     if (this.nextSequence !== expectedCount) throw new Error('Recording chunk count mismatch');
+    logger.debug('Chunks committed', {
+      captureId: this.captureId,
+      chunkCount: this.nextSequence,
+      totalBytes: this.totalBytes,
+    });
   }
 
   dispose(): void {
