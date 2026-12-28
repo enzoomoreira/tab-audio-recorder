@@ -99,6 +99,8 @@ import type { PlaybackSnapshot } from '../types';
     );
   }
   listenForPlayback(document);
+  // On install or update the hook loads into pages that may already be playing.
+  document.querySelectorAll<HTMLMediaElement>('audio, video').forEach(observePlayback);
 
   // Media events do not leave the shadow root they happen in.
   type AttachFn = (this: Element, init: ShadowRootInit) => ShadowRoot;

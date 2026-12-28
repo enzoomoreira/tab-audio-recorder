@@ -90,7 +90,9 @@ any page script runs. It cannot use `browser.*`:
   native controls or autoplay, which do not call the JavaScript wrapper. Media
   events do not leave a shadow root, so `attachShadow` is wrapped to add the same
   listener to each root, and the `autoplay` setter is wrapped for elements outside
-  the document. Not covered: autoplay inside a shadow root declared in HTML.
+  the document. Media already in the
+  document when the hook loads (install or update) is tracked too. Not covered:
+  autoplay inside a shadow root declared in HTML.
 - **Picks the capture target** on `START`: rechecks the eligibility conditions
   above, preferring a video, otherwise the most recently tracked eligible element.
   A video without an audio track is not eligible.

@@ -32,6 +32,8 @@
   typing, instead of only the exact, complete host.
 - A maximum recording length above about 24 days no longer stops the recording
   right after it starts.
+- Media that was already playing when the extension was installed or updated is
+  recorded without having to restart playback.
 
 ### Removed
 
