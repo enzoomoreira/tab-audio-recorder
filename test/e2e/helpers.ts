@@ -68,8 +68,18 @@ export async function waitForRecording(
   return null;
 }
 
+/** Pick a bitrate in the settings page, as the user does. */
+export async function chooseBitrate(driver: WebDriver, bitrate: number): Promise<void> {
+  await driver.get(`${await extensionBaseUrl(driver)}/app/index.html#settings`);
+  await driver
+    .wait(until.elementLocated(By.css(`#bitrate option[value="${bitrate}"]`)), 5000)
+    .click();
+  await new Promise((r) => setTimeout(r, 1000));
+}
+
 export interface RecordingAnalysis {
   status: string;
+  sizeBytes: number;
   durationMs: number;
   decodedSec: number;
   /** Dominant frequency of each full second, rounded to 10 Hz; 0 for silence. */
@@ -124,6 +134,7 @@ export async function analyzeRecording(driver: WebDriver): Promise<RecordingAnal
       return {
         status: last.status,
         durationMs: last.durationMs,
+        sizeBytes: last.sizeBytes,
         decodedSec: audio.duration,
         tones,
       };

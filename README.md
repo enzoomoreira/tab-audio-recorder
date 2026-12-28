@@ -33,7 +33,7 @@ synthesize sound through the Web Audio API.
   and is recommended for long recordings. Optional **WAV** and **MP3** conversion
   runs in the background. New/reset settings default to Original; existing
   preferences are preserved. Export reports completed downloads and failures.
-- **Settings**: bitrate, max recording length (duration/storage guard), export format,
+- **Settings**: bitrate (64 to 320 kbps), max recording length (duration/storage guard), export format,
   export subfolder, filename template, auto-export, storage cap with
   auto-cleanup, verbose logging.
 - **Arm to record from the start**: the single Record button (and the

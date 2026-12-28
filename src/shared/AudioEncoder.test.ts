@@ -86,6 +86,12 @@ describe('encodeMp3', () => {
     expect(hasMp3FrameSync(bytes)).toBe(true);
   });
 
+  it('encodes at 320 kbps', () => {
+    const bytes = encodeMp3(tone(4608, 2, 48_000), 320);
+    // Frame header: 0b1110 is the MPEG-1 Layer III index for 320 kbps.
+    expect(bytes[2]! >> 4).toBe(0b1110);
+  });
+
   it('rejects a sample rate MP3 cannot carry', () => {
     expect(() => encodeMp3(tone(1152, 1, 96000), 128)).toThrow(/sample rate/i);
   });

@@ -10,6 +10,7 @@ import {
   startRecording,
   stopRecording,
   analyzeRecording,
+  chooseBitrate,
   seekInManager,
   clearRecordings,
   dumpDiagnostics,
@@ -156,6 +157,31 @@ describe('E2E playback changes', () => {
     },
     60_000,
   );
+
+  it('captures at 320 kbps', async () => {
+    await chooseBitrate(ctx.driver, 320_000);
+    await ctx.driver.get(`${ctx.baseUrl}/16-scripted.html`);
+    await inPage(
+      `const context = new AudioContext();
+       const noise = context.createBuffer(2, context.sampleRate * 2, context.sampleRate);
+       for (const channel of [0, 1]) {
+         const samples = noise.getChannelData(channel);
+         for (let i = 0; i < samples.length; i++) samples[i] = Math.random() - 0.5;
+       }
+       window.player = new AudioBufferSourceNode(context, { buffer: noise, loop: true });
+       player.connect(context.destination);
+       player.start();`,
+    );
+    await sleep(500);
+    await startRecording(ctx.driver);
+    await sleep(5000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    await chooseBitrate(ctx.driver, 128_000);
+    const kbps = (result!.sizeBytes * 8) / result!.durationMs;
+    expect(kbps).toBeGreaterThan(290);
+    expect(kbps).toBeLessThan(350);
+  }, 60_000);
 
   it('seeks forward in the recordings manager while playing', async () => {
     await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);

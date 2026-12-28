@@ -37,6 +37,10 @@
 
 - The `webRequest` permission and the stream-URL detection it supported.
 
+### Added
+
+- 320 kbps audio bitrate, for captures and MP3 export.
+
 ## [2026-09-06 10:40]
 
 ### Fixed

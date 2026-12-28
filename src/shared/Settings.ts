@@ -36,7 +36,7 @@ export const DEFAULT_SETTINGS: Settings = {
   verboseLogging: false,
 };
 
-export const BITRATE_OPTIONS = [64_000, 96_000, 128_000, 192_000, 256_000] as const;
+export const BITRATE_OPTIONS = [64_000, 96_000, 128_000, 192_000, 256_000, 320_000] as const;
 
 const STORAGE_KEY = 'settings';
 
