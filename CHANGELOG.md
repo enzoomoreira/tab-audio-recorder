@@ -22,6 +22,9 @@
   them are mixed, including contexts created or resumed during the recording.
 - Sandboxed iframes and local files (`file://`) can be recorded. Their opaque origin
   broke the messages between the page hooks and the extension.
+- Media is now found when it autoplays outside the document or inside a shadow
+  root, plays in an `about:`, `data:` or `blob:` iframe, or keeps playing while the
+  page creates many other players.
 
 ### Removed
 

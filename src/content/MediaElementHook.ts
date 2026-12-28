@@ -20,8 +20,9 @@ import type { PlaybackSnapshot } from '../types';
   const logger = createLogger('MediaElementHook');
 
   // Most-recently-played media elements (attached or detached), most recent last.
-  // Capped so a long-lived page creating many elements cannot grow this unbounded
-  // (holding the references would also pin detached elements against GC).
+  // Past the cap the oldest paused one is dropped, so a long-lived page creating
+  // many elements cannot pin them all against GC. A dropped element that plays
+  // again is tracked again.
   const MAX_TRACKED = 16;
   const tracked: HTMLMediaElement[] = [];
   const observed = new WeakSet<HTMLMediaElement>();
@@ -37,26 +38,32 @@ import type { PlaybackSnapshot } from '../types';
   let starting = false;
   let generation = 0;
 
-  function remember(el: HTMLMediaElement): void {
-    if (!observed.has(el)) {
-      observed.add(el);
-      const onPlaybackChange = (): void => observePlayback(el);
-      el.addEventListener('playing', onPlaybackChange);
-      el.addEventListener('volumechange', onPlaybackChange);
-      el.addEventListener('pause', () => {
-        const next = el === (followed ?? source)?.el ? pickElement() : null;
-        if (next) switchTo(next);
+  function observe(el: HTMLMediaElement): void {
+    if (observed.has(el)) return;
+    observed.add(el);
+    const onPlaybackChange = (): void => observePlayback(el);
+    el.addEventListener('playing', onPlaybackChange);
+    el.addEventListener('volumechange', onPlaybackChange);
+    el.addEventListener('pause', () => {
+      const next = el === (followed ?? source)?.el ? pickElement() : null;
+      if (next) switchTo(next);
+    });
+    for (const type of ['loadstart', 'playing', 'waiting', 'pause', 'seeked', 'ratechange']) {
+      el.addEventListener(type, () => {
+        if (followed?.el === el) reportFollowed();
       });
-      for (const type of ['loadstart', 'playing', 'waiting', 'pause', 'seeked', 'ratechange']) {
-        el.addEventListener(type, () => {
-          if (followed?.el === el) reportFollowed();
-        });
-      }
     }
+  }
+
+  function remember(el: HTMLMediaElement): void {
+    observe(el);
     const at = tracked.indexOf(el);
     if (at !== -1) tracked.splice(at, 1);
     tracked.push(el);
-    if (tracked.length > MAX_TRACKED) tracked.shift();
+    if (tracked.length > MAX_TRACKED) {
+      const oldest = tracked.findIndex((other) => other.paused);
+      if (oldest !== -1) tracked.splice(oldest, 1);
+    }
   }
 
   function observePlayback(el: HTMLMediaElement): void {
@@ -82,13 +89,36 @@ import type { PlaybackSnapshot } from '../types';
   }
 
   // Native controls and autoplay do not call the JavaScript play() wrapper.
-  document.addEventListener(
-    'play',
-    (event) => {
-      if (event.target instanceof HTMLMediaElement) observePlayback(event.target);
+  function listenForPlayback(root: Document | ShadowRoot): void {
+    root.addEventListener(
+      'play',
+      (event) => {
+        if (event.target instanceof HTMLMediaElement) observePlayback(event.target);
+      },
+      true,
+    );
+  }
+  listenForPlayback(document);
+
+  // Media events do not leave the shadow root they happen in.
+  type AttachFn = (this: Element, init: ShadowRootInit) => ShadowRoot;
+  const origAttachShadow = Element.prototype.attachShadow as AttachFn;
+  const attachShadow: AttachFn = function (this: Element, init: ShadowRootInit) {
+    const root = origAttachShadow.call(this, init);
+    listenForPlayback(root);
+    return root;
+  };
+  Element.prototype.attachShadow = attachShadow;
+
+  // An element outside the document can also start without play(), by autoplay.
+  const autoplay = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'autoplay')!;
+  Object.defineProperty(HTMLMediaElement.prototype, 'autoplay', {
+    ...autoplay,
+    set(this: HTMLMediaElement, value: boolean) {
+      autoplay.set!.call(this, value);
+      observe(this);
     },
-    true,
-  );
+  });
 
   // Patch play() before any page script runs (document_start guarantees this),
   // so detached elements get listeners before playback starts. The playing and

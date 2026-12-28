@@ -43,7 +43,8 @@ parts:
   is the realm that can call `browser.runtime.*`. The halves talk via
   `window.postMessage` (see [capture.md](capture.md#strategy-1-media-element-capturestream)).
 - **`all_frames: true`** on all content scripts. Audio can play in any frame,
-  including cross-origin iframes the top document cannot reach, so the recorder
+  including cross-origin iframes the top document cannot reach and, through
+  `match_origin_as_fallback`, `about:`, `data:` and `blob:` ones, so the recorder
   must be injected everywhere and addressed per `frameId`.
 - **Background `type: "module"`** — the background is an ES module, so it uses
   static `import`. It is **non-persistent** (Firefox MV3 event page); see

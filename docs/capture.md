@@ -82,11 +82,15 @@ any page script runs. It cannot use `browser.*`:
 
 - **Tracks every played element.** Each `play()` call records the element in a
   most-recent-last list, capped at 16 so a long-lived page cannot grow it
-  unbounded (holding references also pins detached elements against GC). This
+  unbounded (holding references also pins detached elements against GC). Past the
+  cap, the oldest paused element is dropped. This
   catches attached elements, detached `new Audio()` elements, and elements inside
   closed shadow roots alike.
   A capturing `play` event listener also observes document media started through
-  native controls or autoplay, which do not call the JavaScript wrapper.
+  native controls or autoplay, which do not call the JavaScript wrapper. Media
+  events do not leave a shadow root, so `attachShadow` is wrapped to add the same
+  listener to each root, and the `autoplay` setter is wrapped for elements outside
+  the document. Not covered: autoplay inside a shadow root declared in HTML.
 - **Picks the capture target** on `START`: rechecks the eligibility conditions
   above, preferring a video, otherwise the most recently tracked eligible element.
   A video without an audio track is not eligible.

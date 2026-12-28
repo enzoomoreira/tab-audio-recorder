@@ -115,6 +115,48 @@ describe('E2E playback changes', () => {
     expect((await analyzeRecording(ctx.driver))?.tones).toContain(440);
   }, 60_000);
 
+  it.each([
+    [
+      'autoplay outside the document',
+      `window.player = new Audio(); player.autoplay = true; player.src = sineWavUrl(30, 440);`,
+    ],
+    [
+      'autoplay in a closed shadow root',
+      `const host = document.body.appendChild(document.createElement('div'));
+       host.attachShadow({ mode: 'closed' }).innerHTML =
+         '<audio autoplay src="' + sineWavUrl(30, 440) + '"></audio>';`,
+    ],
+    [
+      'an iframe without a URL of its own',
+      `const frame = document.createElement('iframe');
+       frame.srcdoc = '<audio autoplay src="' + sineWavUrl(30, 440) + '"></audio>';
+       document.body.append(frame);`,
+    ],
+    [
+      'a player that started before many others',
+      `window.player = new Audio(sineWavUrl(30, 440));
+       await player.play();
+       window.others = [];
+       for (let i = 0; i < 17; i++) {
+         const other = new Audio(sineWavUrl(1, 880));
+         others.push(other);
+         await other.play();
+         other.pause();
+       }`,
+    ],
+  ])(
+    'finds %s',
+    async (_, script) => {
+      await inPage(script);
+      await sleep(500);
+      await startRecording(ctx.driver);
+      await sleep(3000);
+      await stopRecording(ctx.driver);
+      expect((await analyzeRecording(ctx.driver))?.tones).toContain(440);
+    },
+    60_000,
+  );
+
   it('seeks forward in the recordings manager while playing', async () => {
     await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);
     await startRecording(ctx.driver);
