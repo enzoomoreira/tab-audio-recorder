@@ -131,15 +131,15 @@ The ISOLATED half the orchestrator drives. Because the element lives in the MAIN
 world (and may be detached, so unreachable from here), detection and capture both
 happen in the hook; this class just speaks a small `window.postMessage` protocol:
 
-| ISOLATED -> MAIN (`tab-audio-recorder`)            | MAIN -> ISOLATED (`tab-audio-recorder-page`)                 |
-| -------------------------------------------------- | ------------------------------------------------------------ |
-| `EL_PROBE`                                         | `EL_PROBE_RESULT { found, playing }`                         |
-| `EL_START { bitrate, captureId }`                  | `EL_STARTED { ok, error? }`                                  |
-| `EL_STOP`                                          | `EL_STOPPED { ok, captureId, chunkCount, mimeType, ... }`    |
-| `EL_ARM { bitrate, captureId }`                    | `EL_ARM_FIRED { ok, captureId, error? }` (on eligible playback)  |
-| `EL_CHUNK_ACK { captureId, sequence, ok, error? }` | `EL_CHUNK { captureId, sequence, blob, startedAt, endedAt }` |
-| `EL_DISARM` / `EL_ABORT`                           | — (no reply)                                                 |
-| (passive listen)                                   | `EL_ERROR { error }` (spontaneous mid-capture)               |
+| ISOLATED -> MAIN (`tab-audio-recorder`)            | MAIN -> ISOLATED (`tab-audio-recorder-page`)                    |
+| -------------------------------------------------- | --------------------------------------------------------------- |
+| `EL_PROBE`                                         | `EL_PROBE_RESULT { found, playing }`                            |
+| `EL_START { bitrate, captureId }`                  | `EL_STARTED { ok, error? }`                                     |
+| `EL_STOP`                                          | `EL_STOPPED { ok, captureId, chunkCount, mimeType, ... }`       |
+| `EL_ARM { bitrate, captureId }`                    | `EL_ARM_FIRED { ok, captureId, error? }` (on eligible playback) |
+| `EL_CHUNK_ACK { captureId, sequence, ok, error? }` | `EL_CHUNK { captureId, sequence, blob, startedAt, endedAt }`    |
+| `EL_DISARM` / `EL_ABORT`                           | — (no reply)                                                    |
+| (passive listen)                                   | `EL_ERROR { error }` (spontaneous mid-capture)                  |
 
 - `probe()` (1s timeout) answers the `CHECK_MEDIA` frame check: has the page
   played any tracked element (`found`), and does one satisfy the playback

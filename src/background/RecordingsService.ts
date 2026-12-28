@@ -165,7 +165,12 @@ export async function exportRecording(recording: Recording): Promise<ActionResul
     encoded = await encodeForExport(recording.blob, format, {
       mp3Kbps: Math.round(settings.bitrate / 1000),
     });
-    path = buildDownloadPath(settings.filenameTemplate, recording.metadata, encoded.extension, settings.exportSubfolder);
+    path = buildDownloadPath(
+      settings.filenameTemplate,
+      recording.metadata,
+      encoded.extension,
+      settings.exportSubfolder,
+    );
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     logger.error('Encoding failed:', error);
