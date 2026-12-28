@@ -259,6 +259,23 @@ describe('E2E playback changes', () => {
     expect((await analyzeRecording(ctx.driver))?.tones).toContain(440);
   }, 60_000);
 
+  it('survives a player that reloads its media right after an armed start', async () => {
+    await inPage(`window.player = new Audio(sineWavUrl(30, 440));`);
+    await armRecording(ctx.driver);
+    await sleep(500);
+    await inPage(
+      `await player.play();
+       await new Promise((resolve) => setTimeout(resolve, 250));
+       player.src = sineWavUrl(30, 880);
+       await player.play();`,
+    );
+    await sleep(4000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.tones).toContain(880);
+    expect(result?.decodedSec).toBeGreaterThan(3);
+  }, 60_000);
+
   it('auto-captures cross-site media once armed', async () => {
     await armRecording(ctx.driver);
     await sleep(1000);
