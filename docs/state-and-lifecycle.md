@@ -115,7 +115,8 @@ local timers alone cannot. Alarm delivery is not an exact timing guarantee.
   error. The stop watchdog is canceled when saving starts, so it does not apply
   a 30-second limit to export conversion.
 - **Max-duration timer.** Armed at record start only if
-  `settings.maxDurationSec > 0`. On expiry it calls the normal `stopRecording`
+  `settings.maxDurationSec > 0`. Limits beyond what `setTimeout` can hold (about
+  24 days) rely on the alarm alone. On expiry it calls the normal `stopRecording`
   path, so the auto-stop behaves identically to a user clicking Stop — and works
   uniformly across all three capture strategies. It limits duration and storage
   use; capture itself now uses bounded pending chunk queues.

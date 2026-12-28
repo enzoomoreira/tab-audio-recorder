@@ -30,6 +30,7 @@ const session = new SessionState();
 // RECORDING_COMPLETE message never arrives, reset it so the UI can't stay stuck.
 // Timers are not persisted; hydrate() re-arms them.
 const PROCESSING_TIMEOUT_MS = 30_000;
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const processingTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 // Optional cap on recording length and storage use. Auto-stops via the normal
@@ -133,6 +134,8 @@ function armMaxDuration(tabId: number, seconds: number): void {
   const deadline = Date.now() + Math.max(0, seconds * 1000);
   session.setDeadline(tabId, deadline);
   void browser.alarms.create(`${ALARM_PREFIX}${tabId}`, { when: deadline });
+  // Longer timeouts fire immediately; the alarm covers those.
+  if (seconds * 1000 > MAX_TIMEOUT_MS) return;
   const timer = setTimeout(() => {
     maxDurationTimers.delete(tabId);
     if (session.state(tabId) === 'recording') {

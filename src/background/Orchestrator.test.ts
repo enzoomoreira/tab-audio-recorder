@@ -473,6 +473,22 @@ describe('Orchestrator: max-duration auto-stop', () => {
     vi.resetModules();
   });
 
+  it('keeps recording under a limit longer than a timer can hold', async () => {
+    const orch = await loadOrchestrator({
+      settings: { maxDurationSec: 3_000_000 },
+      sendMessage: async (_t, msg) =>
+        msg.type === 'CHECK_MEDIA' ? { playing: true } : { ok: true },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      await orch.startRecording(5);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(orch.getTabState(5)).toBe('recording');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('auto-stops after maxDurationSec', async () => {
     const calls: string[] = [];
     const orch = await loadOrchestrator({

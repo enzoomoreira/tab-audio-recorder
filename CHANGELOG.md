@@ -30,6 +30,8 @@
   characters), is a reserved Windows name, or is cut in the middle of an emoji.
 - The site filter in the recordings manager matches part of the address while
   typing, instead of only the exact, complete host.
+- A maximum recording length above about 24 days no longer stops the recording
+  right after it starts.
 
 ### Removed
 
