@@ -1,5 +1,5 @@
 import { onPageMessage, postToPage } from './pageBridge';
-import type { ActionResult } from '../types';
+import type { ActionResult, CaptureTiming } from '../types';
 import { createLogger } from '../shared/Logger';
 
 const logger = createLogger('ChunkSink');
@@ -21,7 +21,7 @@ export class ChunkSink {
 
   constructor(readonly captureId: string) {}
 
-  write(sequence: number, blob: Blob, endedAt: number, startedAt: number): Promise<void> {
+  write(sequence: number, blob: Blob, timing: CaptureTiming): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('Capture cancelled'));
     if (this.failure) return Promise.reject(this.failure);
     if (
@@ -45,7 +45,7 @@ export class ChunkSink {
         const result = await Promise.race([
           browser.runtime.sendMessage({
             type: 'CAPTURE_CHUNK',
-            payload: { captureId: this.captureId, sequence, blob, endedAt, startedAt },
+            payload: { captureId: this.captureId, sequence, blob, ...timing },
           }) as Promise<ActionResult>,
           new Promise<never>((_, reject): void => {
             timer = setTimeout(
@@ -60,7 +60,7 @@ export class ChunkSink {
           logger.debug('First chunk committed', {
             captureId: this.captureId,
             bytes: blob.size,
-            elapsedMs: endedAt - startedAt,
+            elapsedMs: timing.endedAt - timing.startedAt,
           });
         }
       } finally {
@@ -86,16 +86,11 @@ export class ChunkSink {
   }
 
   listen(prefix: string): void {
-    this.removeListener = onPageMessage<{
-      type?: string;
-      captureId: string;
-      sequence: number;
-      blob: Blob;
-      endedAt: number;
-      startedAt: number;
-    }>(`${prefix}CHUNK`, (chunk): void => {
+    type Chunk = { type?: string; captureId: string; sequence: number; blob: Blob } & CaptureTiming;
+    this.removeListener = onPageMessage<Chunk>(`${prefix}CHUNK`, (chunk): void => {
       if (chunk.captureId !== this.captureId) return;
-      void this.write(chunk.sequence, chunk.blob, chunk.endedAt, chunk.startedAt).then(
+      const { startedAt, endedAt, durationMs } = chunk;
+      void this.write(chunk.sequence, chunk.blob, { startedAt, endedAt, durationMs }).then(
         (): void =>
           postToPage({
             type: `${prefix}CHUNK_ACK`,

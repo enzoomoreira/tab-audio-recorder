@@ -1,5 +1,14 @@
 # Changelog
 
+## [2026-12-28]
+
+### Fixed
+
+- Recording continues when a player loads its next track or switches to another
+  media element. Previously the capture ended silently at the first track change
+  while the popup still showed it as running, losing everything after it.
+- Saved duration counts captured audio only, excluding pauses between tracks.
+
 ## [2026-09-06 10:40]
 
 ### Fixed

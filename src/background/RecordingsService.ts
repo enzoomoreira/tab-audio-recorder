@@ -7,6 +7,7 @@ import type {
   RecordingMetadata,
   Recording,
   CaptureResult,
+  ContentToBgMessage,
   ActionResult,
   RecordingFilter,
   SortOptions,
@@ -33,18 +34,15 @@ export async function discardCapture(id: string): Promise<void> {
 export async function appendCapture(
   tabId: number,
   frameId: number,
-  payload: { captureId: string; sequence: number; blob: Blob; endedAt: number; startedAt: number },
+  payload: Extract<ContentToBgMessage, { type: 'CAPTURE_CHUNK' }>['payload'],
 ): Promise<ActionResult> {
+  const { captureId, sequence, blob, startedAt, endedAt, durationMs } = payload;
   try {
-    await repository.append(
-      payload.captureId,
-      tabId,
-      frameId,
-      payload.sequence,
-      payload.blob,
-      payload.endedAt,
-      payload.startedAt,
-    );
+    await repository.append(captureId, tabId, frameId, sequence, blob, {
+      startedAt,
+      endedAt,
+      durationMs,
+    });
     return { ok: true };
   } catch (error) {
     return {
@@ -120,7 +118,12 @@ export async function saveCapture(
   result: CaptureResult,
 ): Promise<ActionResult> {
   try {
-    await repository.finalize(result.captureId, tabId, frameId, result.chunkCount, result.endedAt);
+    const { captureId, chunkCount, startedAt, endedAt, durationMs } = result;
+    await repository.finalize(captureId, tabId, frameId, chunkCount, {
+      startedAt,
+      endedAt,
+      durationMs,
+    });
     logger.info('Saved recording', result.captureId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

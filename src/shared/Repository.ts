@@ -1,4 +1,5 @@
 import type {
+  CaptureTiming,
   IRepository,
   Recording,
   RecordingMetadata,
@@ -130,22 +131,18 @@ export class IndexedDBRepository implements IRepository {
     frameId: number,
     sequence: number,
     blob: Blob,
-    endedAt: number,
-    startedAt: number,
+    timing: CaptureTiming,
   ): Promise<void> {
     await this.mutate(id, (existing, tx) => {
       const metadata = requireOwner(existing, tabId, frameId);
       if (sequence !== metadata.nextSequence)
         throw new Error('Recording chunk arrived out of order');
-      const captureStartedAt = sequence === 0 ? startedAt : metadata.startedAt;
       tx.objectStore(STORE_CHUNKS).add({ id, sequence, blob });
       tx.objectStore(STORE_META).put({
         ...metadata,
         nextSequence: sequence + 1,
         sizeBytes: metadata.sizeBytes + blob.size,
-        endedAt,
-        startedAt: captureStartedAt,
-        durationMs: Math.max(0, endedAt - captureStartedAt),
+        ...timing,
         mimeType: metadata.mimeType || blob.type,
       });
     });
@@ -156,7 +153,7 @@ export class IndexedDBRepository implements IRepository {
     tabId: number,
     frameId: number,
     chunkCount: number,
-    endedAt: number,
+    timing: CaptureTiming,
   ): Promise<RecordingMetadata> {
     return this.mutate(id, (existing, tx) => {
       const metadata = requireOwner(existing, tabId, frameId);
@@ -164,9 +161,8 @@ export class IndexedDBRepository implements IRepository {
         throw new Error('Recording is empty or has missing chunks');
       const complete: RecordingMetadata = {
         ...metadata,
+        ...timing,
         status: 'complete',
-        endedAt,
-        durationMs: Math.max(0, endedAt - metadata.startedAt),
       };
       tx.objectStore(STORE_META).put(complete);
       return complete;

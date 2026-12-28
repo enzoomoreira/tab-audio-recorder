@@ -47,13 +47,17 @@ export interface IRepository {
 
 // === Media capture ===
 
-export interface CaptureResult {
+export interface CaptureTiming {
+  startedAt: number;
+  endedAt: number;
+  /** Audio in the file; shorter than endedAt - startedAt when capture paused between sources. */
+  durationMs: number;
+}
+
+export interface CaptureResult extends CaptureTiming {
   captureId: string;
   chunkCount: number;
   mimeType: string;
-  durationMs: number;
-  startedAt: number;
-  endedAt: number;
 }
 
 // Shared interface for every content-side capture strategy (element capture,
@@ -87,13 +91,7 @@ export type BgToContentMessage =
 export type ContentToBgMessage =
   | {
       type: 'CAPTURE_CHUNK';
-      payload: {
-        captureId: string;
-        sequence: number;
-        blob: Blob;
-        endedAt: number;
-        startedAt: number;
-      };
+      payload: { captureId: string; sequence: number; blob: Blob } & CaptureTiming;
     }
   | { type: 'RECORDING_COMPLETE'; payload: CaptureResult }
   | { type: 'RECORDING_ERROR'; payload: { reason: string; captureId: string } }

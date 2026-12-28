@@ -346,6 +346,7 @@ describe('Orchestrator.saveRecording', () => {
       blob: new Blob(['audio-bytes'], { type: result.mimeType }),
       startedAt: result.startedAt,
       endedAt: result.endedAt,
+      durationMs: result.durationMs,
     });
     await orch.saveRecording(7, 0, result);
     const list = await svc.listRecordings();

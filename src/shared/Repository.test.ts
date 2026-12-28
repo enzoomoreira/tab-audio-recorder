@@ -33,9 +33,11 @@ async function persistRecording(
     [overrides.sizeBytes === undefined ? body : new Uint8Array(overrides.sizeBytes)],
     { type: 'audio/webm' },
   );
+  const { startedAt, endedAt, durationMs } = metadata;
+  const timing = { startedAt, endedAt, durationMs };
   await repo.begin(metadata);
-  await repo.append(id, 1, 0, 0, blob, metadata.endedAt, metadata.startedAt);
-  await repo.finalize(id, 1, 0, 1, metadata.endedAt);
+  await repo.append(id, 1, 0, 0, blob, timing);
+  await repo.finalize(id, 1, 0, 1, timing);
 }
 
 describe('IndexedDBRepository', () => {
@@ -53,6 +55,11 @@ describe('IndexedDBRepository', () => {
     const list = await repo.list();
     expect(list).toHaveLength(1);
     expect(list[0]?.id).toBe('a');
+  });
+
+  it('keeps the captured duration when capture paused between sources', async () => {
+    await persistRecording(repo, 'a', { startedAt: 0, endedAt: 60_000, durationMs: 20_000 });
+    expect((await repo.list())[0]?.durationMs).toBe(20_000);
   });
 
   it('append persists the blob and getBlobById reads it back', async () => {

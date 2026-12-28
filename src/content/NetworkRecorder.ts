@@ -92,7 +92,12 @@ export class NetworkRecorder implements INetworkRecorder {
             const blob = new Blob([value.slice(offset, offset + 1024 * 1024)], {
               type: this.mimeType,
             });
-            await this.sink!.write(this.chunkCount, blob, Date.now(), this.startedAt);
+            const endedAt = Date.now();
+            await this.sink!.write(this.chunkCount, blob, {
+              startedAt: this.startedAt,
+              endedAt,
+              durationMs: endedAt - this.startedAt,
+            });
             this.chunkCount++;
           }
         }

@@ -68,6 +68,43 @@ export async function waitForRecording(
   return null;
 }
 
+export interface RecordingAnalysis {
+  status: string;
+  durationMs: number;
+  decodedSec: number;
+  /** Dominant frequency of each full second, rounded to 10 Hz; 0 for silence. */
+  tones: number[];
+}
+
+/** Decode the newest saved recording and describe what can be heard in it. */
+export async function analyzeRecording(driver: WebDriver): Promise<RecordingAnalysis | null> {
+  await driver.get(`${await extensionBaseUrl(driver)}/app/index.html`);
+  return driver.executeScript<RecordingAnalysis | null>(`
+    return (async () => {
+      const [last] = await browser.runtime.sendMessage({ type: 'LIST_RECORDINGS', payload: {} });
+      if (!last) return null;
+      const blob = await browser.runtime.sendMessage({ type: 'GET_BLOB', payload: { id: last.id } });
+      const context = new AudioContext();
+      const audio = await context.decodeAudioData(await blob.arrayBuffer());
+      await context.close();
+      const samples = audio.getChannelData(0);
+      const tones = [];
+      for (let start = 0; start + audio.sampleRate <= samples.length; start += audio.sampleRate) {
+        const second = samples.subarray(start, start + audio.sampleRate);
+        const audible = second.some((value) => Math.abs(value) > 0.02);
+        let crossings = 0;
+        for (let i = 1; i < second.length; i++) if (second[i - 1] <= 0 && second[i] > 0) crossings++;
+        tones.push(audible ? Math.round(crossings / 10) * 10 : 0);
+      }
+      return {
+        status: last.status,
+        durationMs: last.durationMs,
+        decodedSec: audio.duration,
+        tones,
+      };
+    })();`);
+}
+
 /**
  * Try to record and assert that no recording was saved (e.g. DRM, no audio
  * source, error path). Returns true if the tab returned to `idle` with zero

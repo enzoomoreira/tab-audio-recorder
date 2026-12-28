@@ -78,7 +78,7 @@ reach.
 ### MediaElementHook (`src/content/MediaElementHook.ts`) — MAIN world
 
 Runs at `document_start` so it patches `HTMLMediaElement.prototype.play` before
-any page script runs. It is self-contained (no imports, no `browser.*`):
+any page script runs. It cannot use `browser.*`:
 
 - **Tracks every played element.** Each `play()` call records the element in a
   most-recent-last list, capped at 16 so a long-lived page cannot grow it
@@ -107,12 +107,19 @@ any page script runs. It is self-contained (no imports, no `browser.*`):
   can return a stream whose audio track has not been added yet (element
   `readyState` 0). The hook waits briefly (`addtrack` / `playing` events, 3s cap)
   so it does not start recording an empty stream.
-- **Audio-only stream rebuild.** A `<video>` capture carries a video track too,
-  which `MediaRecorder` rejects under an audio-only mimeType, so it records a
-  fresh `MediaStream` built from `getAudioTracks()` only. (The "YouTube bug" the
-  E2E test `02-video-with-audio` guards against.) Zero audio tracks throws.
-- **MIME selection + chunking.** Picks the first supported of
-  `audio/webm;codecs=opus`, `audio/webm`, `audio/ogg;codecs=opus`, `audio/ogg`;
+- **Audio tracks only.** A `<video>` capture carries a video track too, which
+  `MediaRecorder` rejects under an audio-only mimeType, so only audio tracks reach
+  the recorder. (The "YouTube bug" the E2E test `02-video-with-audio` guards
+  against.) Zero audio tracks throws.
+- **Continuous recording across tracks.** Loading a new `src` ends the element's
+  captured tracks and adds new ones. `StreamRecorder` (`src/shared/StreamRecorder.ts`)
+  records a Web Audio destination instead of the element's own stream, so its
+  single `MediaRecorder` keeps running while tracks come and go. With no live
+  track it pauses, so gaps between tracks add no silence. Players that use one
+  element per track are followed when the captured element pauses and another one
+  plays.
+- **Chunking.** `PageCapture` (`src/content/PageCapture.ts`), shared with the Web
+  Audio hook, records `audio/webm;codecs=opus`;
   `recorder.start(1000)` requests chunks at roughly one-second intervals, but
   scheduling can delay or enlarge them. Each chunk is sent through the ISOLATED
   `ChunkSink` for IndexedDB storage and acknowledged after commit. The hook caps
@@ -120,8 +127,8 @@ any page script runs. It is self-contained (no imports, no `browser.*`):
   timeout. A spontaneous mid-capture `onerror` reports `EL_ERROR`, which the ISOLATED
   driver forwards as `RECORDING_ERROR`.
 - **Natural end and cancellation.** If media ends before the user presses Stop,
-  the hook forwards the final chunks and retains the stop timestamp for completion. It does not
-  call `MediaRecorder.stop()` again on an inactive recorder. Stop, abort and error
+  the hook flushes the pending chunk and waits, paused, for the next track or for
+  Stop. Stop, abort and error
   release the captured tracks; cancellation also invalidates a start waiting for
   its first audio track.
 
@@ -216,7 +223,7 @@ reach directly.
 ### AudioContextHook (`src/content/AudioContextHook.ts`) — MAIN world
 
 Runs at `document_start` so it patches things **before** the page builds its
-graph. It is fully self-contained (no imports, no `browser.*`). What it does:
+graph. It cannot use `browser.*`. What it does:
 
 - **Wraps `AudioNode.prototype.connect`.** Whenever any node connects to an
   `AudioDestinationNode` (the speakers), the hook also connects it to a
@@ -233,9 +240,8 @@ graph. It is fully self-contained (no imports, no `browser.*`). What it does:
   contexts fail with an explicit ambiguity error rather than selecting one
   arbitrarily. A connected graph can still be silent; this is not a signal-level
   detector or a mixer between contexts.
-- On `START`, it uses the single eligible context, builds a
-  `MediaRecorder` over the tap's stream, and records — same MIME selection and
-  periodic chunk requests and bounded acknowledgment queue as the element hook.
+- On `START`, it uses the single eligible context and records the tap's stream
+  through the same `PageCapture` as the element hook.
 
 ### WebAudioRecorder (`src/content/WebAudioRecorder.ts`) — ISOLATED world
 
@@ -266,7 +272,7 @@ interface CaptureResult {
   captureId: string;
   chunkCount: number;
   mimeType: string; // typically audio/webm;codecs=opus
-  durationMs: number;
+  durationMs: number; // captured audio; excludes gaps between tracks
   startedAt: number;
   endedAt: number;
 }
@@ -296,6 +302,7 @@ strategy:
 | `13-drm-fake.html`            | DRM/EME refusal (faked `mediaKeys`)                         |
 | `14-detached-audio.html`      | Detached `new Audio()` (WhatsApp-style), never in DOM       |
 | `15-arm-then-play.html`       | Arm before playback, then auto-capture on the next `play()` |
+| `16-scripted.html`            | Blank page scripted by `test/e2e/playback.test.ts`          |
 
 The **network strategy has no E2E fixture** — it is covered by
 `NetworkRecorder.test.ts` (unit) only. See

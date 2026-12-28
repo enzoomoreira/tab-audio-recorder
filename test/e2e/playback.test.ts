@@ -1,0 +1,87 @@
+// @vitest-environment node
+// Playback changes while a recording runs, checked by decoding what was saved.
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { launchDriver, type E2EContext } from './fixture';
+import { startServer, type StaticServer } from './server';
+import {
+  startRecording,
+  stopRecording,
+  analyzeRecording,
+  clearRecordings,
+  dumpDiagnostics,
+} from './helpers';
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+describe('E2E playback changes', () => {
+  let server: StaticServer;
+  let ctx: E2EContext;
+
+  beforeAll(async () => {
+    server = await startServer();
+    ctx = await launchDriver(server.url, server.urlAlt);
+  }, 60_000);
+
+  afterAll(async () => {
+    await ctx?.driver.quit().catch(() => undefined);
+    await server?.close();
+  });
+
+  beforeEach(async () => {
+    await clearRecordings(ctx.driver);
+    await ctx.driver.get(`${ctx.baseUrl}/16-scripted.html`);
+  });
+
+  afterEach(async (testCtx) => {
+    if (testCtx.task.result?.state === 'fail') {
+      await dumpDiagnostics(ctx.driver, testCtx.task.name);
+    }
+  });
+
+  const inPage = (script: string): Promise<unknown> =>
+    ctx.driver.executeScript(`return (async () => { ${script} })();`);
+
+  it('keeps recording when the player loads its next track', async () => {
+    await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);
+    await startRecording(ctx.driver);
+    await sleep(3000);
+    await inPage(`player.src = sineWavUrl(30, 880); await player.play();`);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.status).toBe('complete');
+    expect(result?.tones).toContain(440);
+    expect(result?.tones).toContain(880);
+    expect(result?.decodedSec).toBeGreaterThan(5);
+  }, 60_000);
+
+  it('adds no silence between tracks and saves the real duration', async () => {
+    await inPage(`window.player = new Audio(sineWavUrl(2, 440)); await player.play();`);
+    await startRecording(ctx.driver);
+    await sleep(5000);
+    await inPage(`player.src = sineWavUrl(30, 880); await player.play();`);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.tones).not.toContain(0);
+    expect(result?.tones).toContain(880);
+    expect(Math.abs(result!.durationMs / 1000 - result!.decodedSec)).toBeLessThan(0.5);
+  }, 60_000);
+
+  it('follows players that use one element per track', async () => {
+    await inPage(
+      `window.first = new Audio(sineWavUrl(30, 440));
+       window.second = new Audio(sineWavUrl(30, 880));
+       await first.play();`,
+    );
+    await startRecording(ctx.driver);
+    await sleep(3000);
+    // The next element starts just before the current one stops.
+    await inPage(`await second.play(); first.pause();`);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.tones).toContain(440);
+    expect(result?.tones).toContain(880);
+  }, 60_000);
+});
