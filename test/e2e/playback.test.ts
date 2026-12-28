@@ -111,6 +111,29 @@ describe('E2E playback changes', () => {
     expect(result?.tones).not.toContain(0);
   }, 60_000);
 
+  it('mixes Web Audio contexts, including one created while recording', async () => {
+    await inPage(
+      `window.play = (frequency, gain) => {
+         const context = new AudioContext();
+         const tone = new OscillatorNode(context, { frequency });
+         tone.connect(new GainNode(context, { gain })).connect(context.destination);
+         tone.start();
+         return context;
+       };
+       window.silent = play(300, 0);
+       window.first = play(440, 0.3);`,
+    );
+    await sleep(500);
+    await startRecording(ctx.driver);
+    await sleep(3000);
+    await inPage(`await first.close(); window.next = play(880, 0.3);`);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.tones).toContain(440);
+    expect(result?.tones).toContain(880);
+  }, 60_000);
+
   it('auto-captures Web Audio once armed, but not a silent context', async () => {
     await inPage(
       `window.context = new AudioContext();

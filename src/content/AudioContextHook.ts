@@ -69,6 +69,7 @@ import { onPageCommand, PageCapture } from './PageCapture';
         if (!outputs.has(index)) {
           outputs.add(index);
           connectionCounts.set(this.context, (connectionCounts.get(this.context) ?? 0) + 1);
+          joinRecording(target.context as AudioContext);
         }
       }
     } catch {
@@ -114,6 +115,7 @@ import { onPageCommand, PageCapture } from './PageCapture';
       const target = (new.target ?? Wrapped) as unknown as new (...a: unknown[]) => AudioContext;
       const instance = Reflect.construct(Original, args, target) as AudioContext;
       allContexts.add(instance);
+      instance.addEventListener('statechange', () => joinRecording(instance));
       return instance;
     }
     Wrapped.prototype = Original.prototype;
@@ -131,7 +133,8 @@ import { onPageCommand, PageCapture } from './PageCapture';
   }
 
   const ARM_POLL_MS = 50;
-  const capture = new PageCapture('WA_', () => {});
+  const recorded = new Set<AudioContext>();
+  const capture = new PageCapture('WA_', () => recorded.clear());
   let disarm: (() => void) | null = null;
 
   function connectedContexts(): AudioContext[] {
@@ -143,6 +146,15 @@ import { onPageCommand, PageCapture } from './PageCapture';
     return [...allContexts].filter(
       (ctx) => ctx.state === 'running' && (connectionCounts.get(ctx) ?? 0) > 0,
     );
+  }
+
+  /** Mix an eligible context into the running recording, if there is one. */
+  function joinRecording(ctx: AudioContext): void {
+    if (!capture.recorder || recorded.has(ctx) || !connectedContexts().includes(ctx)) return;
+    recorded.add(ctx);
+    logger.debug('Capture target', JSON.stringify(describeContext(ctx)));
+    // A copy, so releasing the capture does not stop the tap's own track.
+    capture.recorder.attach(getTap(ctx).stream.clone());
   }
 
   function describeContext(ctx: AudioContext): Record<string, unknown> {
@@ -191,20 +203,12 @@ import { onPageCommand, PageCapture } from './PageCapture';
   function beginCapture(bitrate: number, id: string): { ok: true } | { ok: false; error: string } {
     if (capture.recorder) return { ok: false, error: 'Already recording' };
     const contexts = connectedContexts();
-    const ctx = contexts[0];
-    if (!ctx || contexts.length !== 1) {
-      return {
-        ok: false,
-        error:
-          contexts.length === 0
-            ? 'No running AudioContext connected to the audio output'
-            : 'Multiple Web Audio contexts are connected to the audio output; this page cannot be captured unambiguously',
-      };
+    if (!contexts[0]) {
+      return { ok: false, error: 'No running AudioContext connected to the audio output' };
     }
-    logger.debug('Capture target', JSON.stringify(describeContext(ctx)));
     try {
-      // A copy, so releasing the capture does not stop the tap's own track.
-      capture.begin(id, bitrate, ctx.sampleRate).attach(getTap(ctx).stream.clone());
+      capture.begin(id, bitrate, contexts[0].sampleRate);
+      contexts.forEach(joinRecording);
       return { ok: true };
     } catch (err) {
       capture.abort();

@@ -18,6 +18,8 @@
   audio playing next to it.
 - An armed tab now also starts on sound produced through the Web Audio API, and on
   media that began playing just before the tab was armed.
+- Pages with several Web Audio contexts are recorded instead of refused: all of
+  them are mixed, including contexts created or resumed during the recording.
 
 ### Removed
 

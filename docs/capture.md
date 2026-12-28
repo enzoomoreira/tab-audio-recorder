@@ -223,12 +223,11 @@ graph. It cannot use `browser.*`. What it does:
   context the page creates is tracked in a set.
 - Tracks successful mirrored output connections, including duplicate connects
   and disconnect overloads. Only running contexts with such connections qualify;
-  a context that exists but has no output connection is ignored. Multiple eligible
-  contexts fail with an explicit ambiguity error rather than selecting one
-  arbitrarily. A connected graph can still be silent; this is not a signal-level
-  detector or a mixer between contexts.
-- On `START`, it uses the single eligible context and records the tap's stream
-  through the same `PageCapture` as the element hook.
+  a context that exists but has no output connection is ignored. A connected graph
+  can still be silent; starting does not check the signal.
+- On `WA_START`, it records the taps of all eligible contexts, mixed, through the
+  same `PageCapture` as the element hook. Contexts that become eligible during the
+  recording join it.
 
 - On `WA_ARM`, it meters the output of every eligible context every 50 ms and
   starts when one carries a signal, so a context that is connected but silent does
