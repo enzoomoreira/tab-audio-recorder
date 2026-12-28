@@ -60,15 +60,24 @@ export interface CaptureResult extends CaptureTiming {
   mimeType: string;
 }
 
-// Shared interface for every content-side capture strategy (element capture,
-// network fetch, Web Audio tap).
-export interface IRecorder {
-  stop(): Promise<CaptureResult>;
-  isRecording(): boolean;
+/** What a page's media element is playing, for the background to replay. */
+export interface PlaybackSnapshot {
+  src: string;
+  currentTime: number;
+  playbackRate: number;
+  playing: boolean;
+  live: boolean;
 }
 
-export interface INetworkRecorder extends IRecorder {
-  start(url: string, captureId: string): Promise<void>;
+// Shared interface for every content-side capture strategy (element capture,
+// background mirror, Web Audio tap).
+export interface IRecorder {
+  onError: ((reason: string) => void) | null;
+  start(bitrate: number, captureId: string): Promise<void>;
+  /** Discard an in-flight capture without producing a recording. */
+  abort(): void;
+  stop(): Promise<CaptureResult>;
+  isRecording(): boolean;
 }
 
 // === Message bus ===
@@ -78,7 +87,7 @@ export interface INetworkRecorder extends IRecorder {
 export type BgToContentMessage =
   | { type: 'CHECK_MEDIA' }
   | { type: 'START_CAPTURE'; payload: { bitrate: number; captureId: string } }
-  | { type: 'START_NETWORK_CAPTURE'; payload: { url: string; captureId: string } }
+  | { type: 'START_MIRROR_CAPTURE'; payload: { bitrate: number; captureId: string } }
   | { type: 'START_WEBAUDIO_CAPTURE'; payload: { bitrate: number; captureId: string } }
   | { type: 'STOP_CAPTURE'; payload: { captureId: string } }
   // Arm the element hook to auto-capture the next media element that plays.
@@ -93,6 +102,13 @@ export type ContentToBgMessage =
       type: 'CAPTURE_CHUNK';
       payload: { captureId: string; sequence: number; blob: Blob } & CaptureTiming;
     }
+  | {
+      type: 'MIRROR_START';
+      payload: { captureId: string; bitrate: number; snapshot: PlaybackSnapshot };
+    }
+  | { type: 'MIRROR_SYNC'; payload: { captureId: string; snapshot: PlaybackSnapshot } }
+  | { type: 'MIRROR_STOP'; payload: { captureId: string } }
+  | { type: 'MIRROR_ABORT'; payload: { captureId: string } }
   | { type: 'RECORDING_COMPLETE'; payload: CaptureResult }
   | { type: 'RECORDING_ERROR'; payload: { reason: string; captureId: string } }
   // An armed frame auto-started capture when its media element played.
@@ -131,9 +147,12 @@ export type InboundMessage =
 export type TabRecordingState = 'idle' | 'armed' | 'recording' | 'processing';
 
 // `armable` marks a start failure that happened only because nothing is playing
-// yet (no media element, stream URL, or AudioContext) -- the toggle then arms
-// instead of surfacing an error. DRM and comms failures are NOT armable.
-export type ActionResult = { ok: true } | { ok: false; error: string; armable?: boolean };
+// yet (no media element or AudioContext) -- the toggle then arms instead of
+// surfacing an error. DRM and comms failures are NOT armable. `crossOrigin` marks
+// media the page may not read, which the mirror strategy can record.
+export type ActionResult =
+  | { ok: true }
+  | { ok: false; error: string; armable?: boolean; crossOrigin?: boolean };
 
 // === Export ===
 // Original preserves the captured container; WAV/MP3 require conversion.

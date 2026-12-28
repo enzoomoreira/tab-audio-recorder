@@ -8,7 +8,9 @@
 // WhatsApp Web voice messages) and elements inside closed shadow roots, neither
 // of which a DOM scan from the ISOLATED world can reach.
 import { createLogger, setVerbose } from '../shared/Logger';
+import { captureElement } from '../shared/StreamRecorder';
 import { onPageCommand, PageCapture } from './PageCapture';
+import type { PlaybackSnapshot } from '../types';
 
 (() => {
   type Flag = { __tabAudioRecorderMediaHookLoaded?: boolean };
@@ -26,7 +28,9 @@ import { onPageCommand, PageCapture } from './PageCapture';
 
   const capture = new PageCapture('EL_', releaseElement);
   // The element being recorded and its captured stream.
-  let source: { el: HTMLMediaElement; stream: MediaStream } | null = null;
+  let source: { el: HTMLMediaElement; stream: MediaStream; detach: () => void } | null = null;
+  // The element a background mirror is replaying, and the timer reporting it.
+  let followed: { el: HTMLMediaElement; timer: ReturnType<typeof setInterval> } | null = null;
   // Arm state: capture when a tracked element starts playing without being muted.
   let armed = false;
   let armBitrate = 128_000;
@@ -40,9 +44,14 @@ import { onPageCommand, PageCapture } from './PageCapture';
       el.addEventListener('playing', onPlaybackChange);
       el.addEventListener('volumechange', onPlaybackChange);
       el.addEventListener('pause', () => {
-        const next = el === source?.el ? pickElement() : null;
-        if (next) followElement(next);
+        const next = el === (followed ?? source)?.el ? pickElement() : null;
+        if (next) switchTo(next);
       });
+      for (const type of ['loadstart', 'playing', 'waiting', 'pause', 'seeked', 'ratechange']) {
+        el.addEventListener(type, () => {
+          if (followed?.el === el) reportFollowed();
+        });
+      }
     }
     const at = tracked.indexOf(el);
     if (at !== -1) tracked.splice(at, 1);
@@ -56,15 +65,17 @@ import { onPageCommand, PageCapture } from './PageCapture';
     if (armed) {
       armed = false;
       void handleArmedStart(el, armBitrate);
-    } else if (capture.recorder && source && source.el !== el && source.el.paused) {
-      followElement(el);
+      return;
     }
+    const current = (followed ?? source)?.el;
+    if (current && current !== el && current.paused) switchTo(el);
   }
 
   /** Players that use one element per track: keep recording on the one now playing. */
-  function followElement(el: HTMLMediaElement): void {
+  function switchTo(el: HTMLMediaElement): void {
     try {
-      useElement(el);
+      if (followed) followed.el = el;
+      else useElement(el);
     } catch (error) {
       capture.fail(describeError(error));
     }
@@ -126,14 +137,6 @@ import { onPageCommand, PageCapture } from './PageCapture';
     return playing.at(-1) ?? null;
   }
 
-  type WithCapture = { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream };
-  function captureFrom(el: HTMLMediaElement): MediaStream {
-    const c = el as unknown as WithCapture;
-    if (typeof c.captureStream === 'function') return c.captureStream();
-    if (typeof c.mozCaptureStream === 'function') return c.mozCaptureStream();
-    throw new Error('captureStream not available on this element');
-  }
-
   // captureStream() at the instant playback starts can return a stream whose
   // audio track has not been added yet (element readyState 0). Wait briefly.
   function waitForAudioTrack(stream: MediaStream, timeoutMs: number): Promise<void> {
@@ -156,30 +159,49 @@ import { onPageCommand, PageCapture } from './PageCapture';
   }
 
   function releaseElement(): void {
-    const previous = source;
+    source?.detach();
     source = null;
-    previous?.stream.getTracks().forEach((track) => track.stop());
   }
 
   /** Records `el` from now on, including the tracks of sources it loads later. */
   function useElement(el: HTMLMediaElement): void {
-    const recorder = capture.recorder!;
-    const previousTracks = source?.stream.getAudioTracks() ?? [];
-    releaseElement();
-    const stream = captureFrom(el);
-    source = { el, stream };
+    const previous = source;
+    const stream = captureElement(el);
+    source = { el, stream, detach: capture.recorder!.attach(stream) };
+    previous?.detach();
     logger.debug('Capture target', JSON.stringify(describeElement(el)));
-    // Only audio tracks: MediaRecorder rejects video under an audio MIME type.
-    for (const track of stream.getAudioTracks()) recorder.add(track);
-    for (const track of previousTracks) recorder.remove(track);
-    stream.addEventListener('addtrack', (event) => {
-      if (event.track.kind !== 'audio' || source?.stream !== stream) return;
-      try {
-        recorder.add(event.track);
-      } catch (error) {
-        capture.fail(describeError(error));
-      }
-    });
+  }
+
+  function snapshot(el: HTMLMediaElement): PlaybackSnapshot {
+    return {
+      src: el.currentSrc,
+      currentTime: el.currentTime,
+      playbackRate: el.playbackRate,
+      playing: !el.paused && !el.ended && el.readyState >= 3,
+      live: el.duration === Infinity,
+    };
+  }
+
+  function reportFollowed(): void {
+    if (followed) capture.reply('SNAPSHOT', { snapshot: snapshot(followed.el) });
+  }
+
+  /** Report what plays, so the background can replay media this page cannot read. */
+  function follow(id: string): void {
+    const el = pickElement();
+    if (!el) {
+      capture.reply('FOLLOWED', { captureId: id, ok: false, error: 'Playback stopped' });
+      return;
+    }
+    unfollow();
+    capture.captureId = id;
+    followed = { el, timer: setInterval(reportFollowed, 1000) };
+    capture.reply('FOLLOWED', { ok: true, snapshot: snapshot(el) });
+  }
+
+  function unfollow(): void {
+    clearInterval(followed?.timer);
+    followed = null;
   }
 
   // Sets up and starts a recorder over `el`'s captured audio. Shared by the
@@ -189,7 +211,7 @@ import { onPageCommand, PageCapture } from './PageCapture';
     el: HTMLMediaElement,
     bitrate: number,
     id: string,
-  ): Promise<{ ok: true } | { ok: false; error: string }> {
+  ): Promise<{ ok: true } | { ok: false; error: string; crossOrigin?: boolean }> {
     // EME/DRM-protected playback yields a silent capture stream in Firefox.
     // Surface this up-front instead of recording silence.
     if ((el as unknown as { mediaKeys?: unknown }).mediaKeys != null) {
@@ -210,7 +232,8 @@ import { onPageCommand, PageCapture } from './PageCapture';
       return { ok: true };
     } catch (err) {
       capture.abort();
-      return { ok: false, error: describeError(err) };
+      const crossOrigin = err instanceof DOMException && err.name === 'SecurityError';
+      return { ok: false, error: describeError(err), crossOrigin };
     } finally {
       if (attempt === generation) starting = false;
     }
@@ -270,12 +293,15 @@ import { onPageCommand, PageCapture } from './PageCapture';
       capture.reply('PROBE_RESULT', {
         found: tracked.length > 0,
         playing: tracked.some(isPlaying),
-        playingSources: tracked.filter(isPlaying).map((el) => el.currentSrc),
       });
     } else if (command.type === 'EL_START') {
       void handleStart(command.bitrate ?? 128_000, command.captureId ?? '');
     } else if (command.type === 'EL_STOP') {
       void capture.stop();
+    } else if (command.type === 'EL_FOLLOW') {
+      follow(command.captureId ?? '');
+    } else if (command.type === 'EL_UNFOLLOW') {
+      unfollow();
     } else if (command.type === 'EL_ARM') {
       capture.captureId = command.captureId ?? '';
       armed = true;

@@ -11,6 +11,7 @@ import {
   recoverCaptures,
   getCaptureMetadata,
 } from './RecordingsService';
+import { abortMirror } from './MirrorPlayer';
 import type {
   TabRecordingState,
   CaptureResult,
@@ -81,8 +82,6 @@ export async function onRecordingError(
 export function onFrameNavigated(tabId: number, frameId: number): void {
   if (frameId === 0 || session.activeFrame(tabId) === frameId) {
     clearTab(tabId);
-  } else {
-    session.clearStreamURL(tabId, frameId);
   }
 }
 
@@ -116,6 +115,7 @@ export async function onDeadlineAlarm(name: string): Promise<void> {
 export function clearTab(tabId: number): void {
   attempts.delete(tabId);
   for (const id of session.captureIds(tabId)) {
+    abortMirror(id);
     void interruptCapture(id).catch((err: unknown) =>
       logger.error('Could not preserve interrupted capture', err),
     );
@@ -177,11 +177,6 @@ function clearProcessingWatchdog(tabId: number): void {
   }
 }
 
-export function onMediaURLDetected(tabId: number, frameId: number, url: string): void {
-  session.addStreamURL(tabId, frameId, url);
-  logger.debug('Stream URL cached for tab', tabId, 'frame', frameId, url);
-}
-
 async function listFrameIds(tabId: number): Promise<number[]> {
   try {
     const frames = await browser.webNavigation.getAllFrames({ tabId });
@@ -211,15 +206,6 @@ async function findFrameWithMedia(tabId: number): Promise<number | null> {
   return null;
 }
 
-function findFrameWithStreamURL(tabId: number): { frameId: number; url: string } | null {
-  const perFrame = session.streamURLs(tabId);
-  if (!perFrame) return null;
-  // Prefer top frame (frameId 0) if it has a stream; else first available.
-  const sorted = [...perFrame.entries()].sort(([a], [b]) => a - b);
-  const first = sorted[0];
-  return first ? { frameId: first[0], url: first[1] } : null;
-}
-
 function markRecording(tabId: number, frameId: number, maxDurationSec: number): void {
   session.setActiveFrame(tabId, frameId);
   session.setState(tabId, 'recording');
@@ -229,7 +215,7 @@ function markRecording(tabId: number, frameId: number, maxDurationSec: number): 
 
 type CaptureStart = Extract<
   BgToContentMessage,
-  { type: 'START_CAPTURE' | 'START_NETWORK_CAPTURE' | 'START_WEBAUDIO_CAPTURE' | 'ARM_CAPTURE' }
+  { type: 'START_CAPTURE' | 'START_MIRROR_CAPTURE' | 'START_WEBAUDIO_CAPTURE' | 'ARM_CAPTURE' }
 >;
 
 /** Allocate storage before the page starts producing audio, including armed frames. */
@@ -237,7 +223,7 @@ async function startInFrame(
   tabId: number,
   frameId: number,
   type: CaptureStart['type'],
-  payload: { bitrate?: number; url?: string },
+  payload: { bitrate: number },
   attempt: symbol,
 ): Promise<ActionResult | undefined> {
   if (attempts.get(tabId) !== attempt)
@@ -252,6 +238,7 @@ async function startInFrame(
     .sendMessage(tabId, { type, payload: { ...payload, captureId: id } }, { frameId })
     .catch(() => undefined);
   if (session.captureId(tabId, frameId) !== id) {
+    abortMirror(id);
     await interruptCapture(id);
     return { ok: false, error: 'Recording session ended before capture started.' };
   }
@@ -314,38 +301,23 @@ export async function startRecording(tabId: number): Promise<ActionResult> {
       );
       return { ok: true };
     }
-    if (result && !result.ok) {
-      return { ok: false, error: result.error ?? 'Failed to start DOM capture' };
-    }
-  }
-
-  // --- Strategy 2: Network stream (fetch) ---
-  let strategy2Error: string | undefined;
-  const stream = findFrameWithStreamURL(tabId);
-  if (stream) {
-    const netResult = await startInFrame(
-      tabId,
-      stream.frameId,
-      'START_NETWORK_CAPTURE',
-      { url: stream.url },
-      attempt,
-    );
-
-    if (netResult?.ok) {
-      markRecording(tabId, stream.frameId, settings.maxDurationSec);
-      logger.info(
-        'Recording started (network fetch) tab',
+    // --- Strategy 2: replay in the background media the page cannot read ---
+    if (result?.crossOrigin) {
+      const mirrored = await startInFrame(
         tabId,
-        'frame',
-        stream.frameId,
-        'url:',
-        stream.url,
+        mediaFrameId,
+        'START_MIRROR_CAPTURE',
+        { bitrate: settings.bitrate },
+        attempt,
       );
-      return { ok: true };
+      if (mirrored?.ok) {
+        markRecording(tabId, mediaFrameId, settings.maxDurationSec);
+        logger.info('Recording started (mirror) tab', tabId, 'frame', mediaFrameId);
+        return { ok: true };
+      }
+      return { ok: false, error: mirrored?.error ?? result.error };
     }
-    if (!netResult || (!netResult.ok && !netResult.armable)) {
-      strategy2Error = netResult?.error ?? 'Network capture failed';
-    }
+    if (result) return { ok: false, error: result.error };
   }
 
   // --- Strategy 3: Web Audio API hook ---
@@ -373,14 +345,12 @@ export async function startRecording(tabId: number): Promise<ActionResult> {
   if (attempts.get(tabId) !== attempt) {
     return { ok: false, error: 'Recording cancelled because the tab changed.' };
   }
-  if (strategy3Error || strategy2Error) {
-    return { ok: false, error: strategy3Error ?? strategy2Error! };
-  }
+  if (strategy3Error) return { ok: false, error: strategy3Error };
   return {
     ok: false,
     armable: true,
     error:
-      'No audio source detected (no media element, no stream URL, no AudioContext). ' +
+      'No audio source detected (no media element, no AudioContext). ' +
       'Make sure audio is playing before clicking Record.',
   };
 }

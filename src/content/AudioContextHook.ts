@@ -167,8 +167,8 @@ import { onPageCommand, PageCapture } from './PageCapture';
     }
     logger.debug('Capture target', JSON.stringify(describeContext(ctx)));
     try {
-      const recorder = capture.begin(id, bitrate, ctx.sampleRate);
-      for (const track of getTap(ctx).stream.getAudioTracks()) recorder.add(track);
+      // A copy, so releasing the capture does not stop the tap's own track.
+      capture.begin(id, bitrate, ctx.sampleRate).attach(getTap(ctx).stream.clone());
       return { ok: true };
     } catch (err) {
       capture.abort();

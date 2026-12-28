@@ -4,6 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import { launchDriver, type E2EContext } from './fixture';
 import { startServer, type StaticServer } from './server';
 import {
+  armRecording,
   startRecording,
   stopRecording,
   analyzeRecording,
@@ -66,6 +67,34 @@ describe('E2E playback changes', () => {
     expect(result?.tones).not.toContain(0);
     expect(result?.tones).toContain(880);
     expect(Math.abs(result!.durationMs / 1000 - result!.decodedSec)).toBeLessThan(0.5);
+  }, 60_000);
+
+  it('records media served by another site without CORS', async () => {
+    await inPage(
+      `window.player = new Audio('${ctx.altUrl}/assets/sample.webm'); player.loop = true;
+       await player.play();`,
+    );
+    await startRecording(ctx.driver);
+    await sleep(4000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.status).toBe('complete');
+    expect(result?.decodedSec).toBeGreaterThan(3);
+    expect(result?.tones).not.toContain(0);
+  }, 60_000);
+
+  it('auto-captures cross-site media once armed', async () => {
+    await armRecording(ctx.driver);
+    await sleep(1000);
+    await inPage(
+      `window.player = new Audio('${ctx.altUrl}/assets/sample.webm'); player.loop = true;
+       await player.play();`,
+    );
+    await sleep(4000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.decodedSec).toBeGreaterThan(2.5);
+    expect(result?.tones).not.toContain(0);
   }, 60_000);
 
   it('follows players that use one element per track', async () => {

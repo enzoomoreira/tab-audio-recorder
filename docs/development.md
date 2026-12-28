@@ -95,7 +95,7 @@ bun run test:watch   # vitest watch
 
 Tests live next to their subject (`Foo.ts` -> `Foo.test.ts`). Logic-heavy modules
 covered today: `Orchestrator`, `RecordingsService`, `SessionState`, `Settings`,
-`Repository`, `AudioEncoder`, `FilenameTemplate`, `NetworkRecorder`. The MAIN-world hooks
+`Repository`, `AudioEncoder`, `FilenameTemplate`. The MAIN-world hooks
 (`MediaElementHook`, `AudioContextHook`) and their ISOLATED drivers are covered
 end-to-end by the Selenium suite, since they need a real `MediaRecorder`.
 
@@ -189,8 +189,8 @@ each common change. File paths are the source of truth; line numbers drift.
 
 ### Add a capture strategy
 
-1. **Recorder class** in `src/content/` implementing `IRecorder` (or the more
-   specific `INetworkRecorder` from `src/types/index.ts`): `start(...)`,
+1. **Recorder class** in `src/content/` implementing `IRecorder` from
+   `src/types/index.ts`: `start(...)`, `abort()`,
    `stop(): Promise<CaptureResult>`, `isRecording()`, and an `onError` callback.
    Accept the background-allocated `captureId`, write ordered chunks through
    `ChunkSink`, and drain writes before returning completion metadata. Do not

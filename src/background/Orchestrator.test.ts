@@ -10,7 +10,10 @@ type SendMessage = (
   tabId: number,
   message: { type: string; payload?: Record<string, unknown> },
   options?: { frameId?: number },
-) => Promise<{ ok?: boolean; found?: boolean; playing?: boolean; error?: string } | undefined>;
+) => Promise<
+  | { ok?: boolean; found?: boolean; playing?: boolean; error?: string; crossOrigin?: boolean }
+  | undefined
+>;
 
 type DownloadFn = (opts: {
   url: string;
@@ -124,21 +127,22 @@ describe('Orchestrator.startRecording', () => {
     expect(orch.getTabState(7)).toBe('recording');
   });
 
-  it('strategy 2 fallback: no media element, but a cached stream URL exists', async () => {
+  it('strategy 2 fallback: mirrors media the page may not read', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
-        if (msg.type === 'START_NETWORK_CAPTURE') return { ok: true };
+        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'START_CAPTURE')
+          return { ok: false, error: 'isolation properties', crossOrigin: true };
+        if (msg.type === 'START_MIRROR_CAPTURE') return { ok: true };
         return undefined;
       },
     });
-    orch.onMediaURLDetected(7, 0, 'https://radio.example/stream.mp3');
     const result = await orch.startRecording(7);
     expect(result.ok).toBe(true);
     expect(orch.getTabState(7)).toBe('recording');
   });
 
-  it('strategy 3 fallback: no element, no stream URL, but Web Audio replies ok', async () => {
+  it('strategy 3 fallback: no element, but Web Audio replies ok', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
         if (msg.type === 'CHECK_MEDIA') return { found: false };
@@ -182,20 +186,18 @@ describe('Orchestrator.startRecording', () => {
     if (!result.ok) expect(result.error).toMatch(/DRM/);
   });
 
-  it('strategy 2 error is preserved when strategy 3 also has no contexts', async () => {
+  it('strategy 2 error is reported instead of the page restriction', async () => {
     const orch = await loadOrchestrator({
       sendMessage: async (_t, msg) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
-        if (msg.type === 'START_NETWORK_CAPTURE') return { ok: false, error: 'fetch refused' };
-        if (msg.type === 'START_WEBAUDIO_CAPTURE')
-          return { ok: false, armable: true, error: 'no ctx' };
+        if (msg.type === 'CHECK_MEDIA') return { found: true, playing: true };
+        if (msg.type === 'START_CAPTURE')
+          return { ok: false, error: 'isolation properties', crossOrigin: true };
+        if (msg.type === 'START_MIRROR_CAPTURE') return { ok: false, error: 'connection refused' };
         return undefined;
       },
     });
-    orch.onMediaURLDetected(7, 0, 'https://radio.example/stream.mp3');
     const result = await orch.startRecording(7);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toBe('fetch refused');
+    expect(result).toMatchObject({ ok: false, error: 'connection refused' });
   });
 
   it('rejects double-start on same tab', async () => {
@@ -239,25 +241,6 @@ describe('Orchestrator: frame routing', () => {
     expect(result.ok).toBe(true);
     expect(checkedFrames).toEqual([0, 12]); // stops at first found
     expect(startedFrame.id).toBe(12);
-  });
-
-  it('top frame is preferred when it has a cached stream URL', async () => {
-    const startedFrame: { id: number | undefined } = { id: undefined };
-    const orch = await loadOrchestrator({
-      getAllFrames: async () => [{ frameId: 0 }, { frameId: 5 }],
-      sendMessage: async (_t, msg, opts) => {
-        if (msg.type === 'CHECK_MEDIA') return { found: false };
-        if (msg.type === 'START_NETWORK_CAPTURE') {
-          startedFrame.id = opts?.frameId;
-          return { ok: true };
-        }
-        return undefined;
-      },
-    });
-    orch.onMediaURLDetected(99, 5, 'https://x/stream.mp3');
-    orch.onMediaURLDetected(99, 0, 'https://x/stream.mp3');
-    await orch.startRecording(99);
-    expect(startedFrame.id).toBe(0);
   });
 });
 

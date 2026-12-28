@@ -30,13 +30,11 @@ describe('SessionState', () => {
     const a = new SessionState();
     a.setActiveFrame(7, 3);
     a.setState(7, 'recording');
-    a.addStreamURL(7, 3, 'https://x/stream.mp3');
 
     const b = new SessionState();
     await b.hydrate();
     expect(b.state(7)).toBe('recording');
     expect(b.activeFrame(7)).toBe(3);
-    expect(b.streamURLs(7)?.get(3)).toBe('https://x/stream.mp3');
   });
 
   it('clear removes all per-tab state', async () => {

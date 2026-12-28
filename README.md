@@ -4,7 +4,7 @@
 
 A Firefox (Manifest V3) extension that records the audio playing in a browser
 tab and saves it locally for sampling. It captures from regular `<audio>` /
-`<video>` elements, raw network audio streams (e.g. web radios), and pages that
+`<video>` elements, including web radios served from other sites, and pages that
 synthesize sound through the Web Audio API.
 
 ## Install
@@ -20,8 +20,8 @@ synthesize sound through the Web Audio API.
      found by hooking `play()` in the page so it also works for detached
      `new Audio()` players (e.g. WhatsApp Web voice messages) and elements in
      closed shadow roots.
-  2. **Network stream** — when no media element exists, a detected audio stream
-     URL (sniffed by `Content-Type`) is fetched and recorded.
+  2. **Mirror** — when the element plays media from another site that the page
+     may not read, the background replays the same source muted and records it.
   3. **Web Audio** — a `document_start` hook taps the page's `AudioContext`
      destination for sites that play purely through the Web Audio API.
 - **Recordings manager** with per-site filtering, sorting, an inline lazy-loading
@@ -92,7 +92,7 @@ a WebExtension:
   save/export/prune pipeline. State is persisted to `storage.session` so it
   survives the non-persistent MV3 background being suspended mid-recording.
 - `src/content/` — the capture strategies (`MediaElementRecorder`,
-  `NetworkRecorder`, `WebAudioRecorder`) plus their `document_start` MAIN-world
+  `MirrorRecorder`, `WebAudioRecorder`) plus their `document_start` MAIN-world
   hooks `MediaElementHook` (taps played media elements, including detached ones)
   and `AudioContextHook` (Web Audio tap).
 - `src/popup/`, `src/app/` — the two UI surfaces. `app/` is the unified
@@ -139,7 +139,6 @@ Each permission is requested only for the functionality below:
 | `<all_urls>` (host) + content scripts on all frames | Audio can play on any site and inside any frame; the recorder must be able to attach there.                                                                                |
 | `tabs`                                              | Resolve the active tab and read its title/URL for recording metadata.                                                                                                      |
 | `webNavigation`                                     | Enumerate frames to route capture/stop to the frame that actually has the audio, and clear state when a tab navigates away.                                                |
-| `webRequest` (observe response headers)             | Detect audio stream URLs by `Content-Type` for the network-fetch strategy.                                                                                                 |
 | `storage`                                           | Persist settings and in-flight recording state (`storage.session`).                                                                                                        |
 | `downloads`                                         | Export saved recordings to disk.                                                                                                                                           |
 | `alarms`                                            | Wake the non-persistent background for recording limits and stop timeouts.                                                                                                 |
@@ -148,6 +147,8 @@ Each permission is requested only for the functionality below:
 ## Privacy
 
 The extension records audio **only** while you are actively recording a tab.
+Recording media hosted on another site may request it a second time from that
+same site.
 Recordings and settings are stored **locally** in your browser (IndexedDB and
 extension storage). Nothing is uploaded, transmitted, or shared with any server;
 the manifest declares no data collection (`data_collection_permissions: none`).
@@ -157,6 +158,9 @@ Export writes files to your own Downloads folder.
 
 - **DRM/EME** content (e.g. Netflix, Spotify web player) cannot be captured —
   Firefox yields a silent stream, so it is refused up front.
+- Audio from another site is requested a second time and recorded from that copy.
+  The site can refuse it, and sources available only over plain `http` fail
+  because Firefox upgrades extension media requests to `https`.
 - Navigation or a browser restart ends capture. Audio already committed to
   browser storage can remain as an **Interrupted recording**, but the unsaved
   tail may be lost and playback is not guaranteed without file repair.

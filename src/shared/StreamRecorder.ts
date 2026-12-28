@@ -1,5 +1,14 @@
 const MIME_TYPE = 'audio/webm;codecs=opus';
 
+/** The audio and video an element plays, as live tracks. */
+export function captureElement(el: HTMLMediaElement): MediaStream {
+  type WithCapture = { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream };
+  const c = el as unknown as WithCapture;
+  if (typeof c.captureStream === 'function') return c.captureStream();
+  if (typeof c.mozCaptureStream === 'function') return c.mozCaptureStream();
+  throw new Error('captureStream not available on this element');
+}
+
 /**
  * Records a changing set of audio tracks into one continuous WebM file.
  *
@@ -21,7 +30,7 @@ export class StreamRecorder {
   constructor(
     bitrate: number,
     private readonly onChunk: (blob: Blob, durationMs: number) => void,
-    onError: (reason: string) => void,
+    private readonly onError: (reason: string) => void,
     sampleRate?: number,
   ) {
     this.context = sampleRate ? new AudioContext({ sampleRate }) : new AudioContext();
@@ -35,7 +44,7 @@ export class StreamRecorder {
     };
     this.recorder.onerror = (event): void => {
       const error = (event as Event & { error?: DOMException }).error;
-      onError(`MediaRecorder error: ${error?.message ?? 'unknown'}`);
+      this.onError(`MediaRecorder error: ${error?.message ?? 'unknown'}`);
     };
   }
 
@@ -43,8 +52,33 @@ export class StreamRecorder {
     return this.recordedMs + (this.resumedAt === null ? 0 : Date.now() - this.resumedAt);
   }
 
-  /** Throws a SecurityError for media this document is not allowed to read. */
-  add(track: MediaStreamTrack): void {
+  /**
+   * Records the stream's audio tracks, including those added later; returns a
+   * detach function. Throws a SecurityError for media this document may not read.
+   */
+  attach(stream: MediaStream): () => void {
+    const onAdd = (event: MediaStreamTrackEvent): void => {
+      if (event.track.kind !== 'audio') return;
+      try {
+        this.add(event.track);
+      } catch {
+        this.onError(
+          'The next track comes from another site. Start a new recording to capture it.',
+        );
+      }
+    };
+    for (const track of stream.getAudioTracks()) this.add(track);
+    stream.addEventListener('addtrack', onAdd);
+    return (): void => {
+      stream.removeEventListener('addtrack', onAdd);
+      for (const track of stream.getTracks()) {
+        this.remove(track);
+        track.stop();
+      }
+    };
+  }
+
+  private add(track: MediaStreamTrack): void {
     if (this.sources.has(track)) return;
     const stream = new MediaStream([track]);
     // Web Audio turns unreadable cross-origin media into silence without an
@@ -67,7 +101,7 @@ export class StreamRecorder {
     else this.recorder.start(1000);
   }
 
-  remove(track: MediaStreamTrack): void {
+  private remove(track: MediaStreamTrack): void {
     this.sources.get(track)?.();
     if (!this.sources.delete(track) || this.sources.size > 0) return;
     this.recorder.requestData();

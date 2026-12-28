@@ -8,6 +8,13 @@
   media element. Previously the capture ended silently at the first track change
   while the popup still showed it as running, losing everything after it.
 - Saved duration counts captured audio only, excluding pauses between tracks.
+- Audio served by another site without CORS is now recorded. The background
+  replays the source muted, in step with the page, and records that copy. The
+  previous network strategy was never reached in this case.
+
+### Removed
+
+- The `webRequest` permission and the stream-URL detection it supported.
 
 ## [2026-09-06 10:40]
 

@@ -9,7 +9,6 @@ const KEY = 'recordingState';
 interface Snapshot {
   tabStates: [number, TabRecordingState][];
   activeFrames: [number, number][];
-  tabStreamURLs: [number, [number, string][]][];
   deadlines?: [number, number][];
   errors?: [number, string][];
   captures?: [number, [number, string][]][];
@@ -27,7 +26,6 @@ interface Snapshot {
 export class SessionState {
   private tabStates = new Map<number, TabRecordingState>();
   private activeFrames = new Map<number, number>();
-  private tabStreamURLs = new Map<number, Map<number, string>>();
   private deadlines = new Map<number, number>();
   private errors = new Map<number, string>();
   private captures = new Map<number, Map<number, string>>();
@@ -39,7 +37,6 @@ export class SessionState {
       if (!snap) return;
       this.tabStates = new Map(snap.tabStates);
       this.activeFrames = new Map(snap.activeFrames);
-      this.tabStreamURLs = new Map(snap.tabStreamURLs.map(([tabId, e]) => [tabId, new Map(e)]));
       this.deadlines = new Map(snap.deadlines);
       this.errors = new Map(snap.errors);
       this.captures = new Map(snap.captures?.map(([tab, frames]) => [tab, new Map(frames)]));
@@ -53,7 +50,6 @@ export class SessionState {
     const snap: Snapshot = {
       tabStates: [...this.tabStates],
       activeFrames: [...this.activeFrames],
-      tabStreamURLs: [...this.tabStreamURLs].map(([tabId, e]) => [tabId, [...e]]),
       deadlines: [...this.deadlines],
       errors: [...this.errors],
       captures: [...this.captures].map(([tab, frames]) => [tab, [...frames]]),
@@ -105,33 +101,10 @@ export class SessionState {
     this.persist();
   }
 
-  addStreamURL(tabId: number, frameId: number, url: string): void {
-    let perFrame = this.tabStreamURLs.get(tabId);
-    if (!perFrame) {
-      perFrame = new Map<number, string>();
-      this.tabStreamURLs.set(tabId, perFrame);
-    }
-    perFrame.set(frameId, url);
-    this.persist();
-  }
-
-  streamURLs(tabId: number): ReadonlyMap<number, string> | undefined {
-    return this.tabStreamURLs.get(tabId);
-  }
-
-  clearStreamURL(tabId: number, frameId: number): void {
-    const perFrame = this.tabStreamURLs.get(tabId);
-    if (!perFrame) return;
-    perFrame.delete(frameId);
-    if (perFrame.size === 0) this.tabStreamURLs.delete(tabId);
-    this.persist();
-  }
-
   clear(tabId: number): void {
     this.captures.delete(tabId);
     this.tabStates.delete(tabId);
     this.activeFrames.delete(tabId);
-    this.tabStreamURLs.delete(tabId);
     this.deadlines.delete(tabId);
     this.errors.delete(tabId);
     this.persist();

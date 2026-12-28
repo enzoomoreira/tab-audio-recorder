@@ -1,5 +1,5 @@
-import { MediaElementRecorder } from './MediaElementRecorder';
-import { NetworkRecorder } from './NetworkRecorder';
+import { CrossOriginError, MediaElementRecorder } from './MediaElementRecorder';
+import { MirrorRecorder } from './MirrorRecorder';
 import { WebAudioRecorder } from './WebAudioRecorder';
 import { createLogger, setVerbose } from '../shared/Logger';
 import { getSettings, onSettingsChanged } from '../shared/Settings';
@@ -34,12 +34,11 @@ if (WIN.__tabAudioRecorderLoaded) {
   let armedRecorder: MediaElementRecorder | null = null;
   let armedCaptureId: string | null = null;
 
-  // Wire a recorder's spontaneous-error callback so a mid-capture failure
-  // (not triggered by stop) clears local state and notifies the background.
-  function wireErrors(
-    rec: IRecorder & { onError: ((reason: string) => void) | null },
-    captureId: string,
-  ): void {
+  // Make a started recorder the active one. A failure mid-capture (not triggered
+  // by stop) clears local state and notifies the background.
+  function activate(rec: IRecorder, captureId: string): void {
+    activeRecorder = rec;
+    activeCaptureId = captureId;
     rec.onError = (reason) => {
       logger.error('Recorder errored mid-capture:', reason);
       if (activeRecorder === rec) {
@@ -68,11 +67,13 @@ if (WIN.__tabAudioRecorderLoaded) {
     }
 
     if (message.type === 'START_CAPTURE') {
-      return handleStartDOM(message.payload.bitrate, message.payload.captureId);
+      const { bitrate, captureId } = message.payload;
+      return handleStart(new MediaElementRecorder(), bitrate, captureId);
     }
 
-    if (message.type === 'START_NETWORK_CAPTURE') {
-      return handleStartNetwork(message.payload.url, message.payload.captureId);
+    if (message.type === 'START_MIRROR_CAPTURE') {
+      const { bitrate, captureId } = message.payload;
+      return handleStart(new MirrorRecorder(), bitrate, captureId);
     }
 
     if (message.type === 'START_WEBAUDIO_CAPTURE') {
@@ -98,11 +99,8 @@ if (WIN.__tabAudioRecorderLoaded) {
     }
 
     if (message.type === 'ABORT_CAPTURE') {
-      if (
-        message.payload.captureId === activeCaptureId &&
-        activeRecorder instanceof MediaElementRecorder
-      ) {
-        activeRecorder.abort();
+      if (message.payload.captureId === activeCaptureId) {
+        activeRecorder?.abort();
         activeRecorder = null;
         activeCaptureId = null;
       }
@@ -117,21 +115,22 @@ if (WIN.__tabAudioRecorderLoaded) {
     return undefined;
   });
 
-  async function handleStartDOM(bitrate: number, captureId: string): Promise<ActionResult> {
+  async function handleStart(
+    rec: IRecorder,
+    bitrate: number,
+    captureId: string,
+  ): Promise<ActionResult> {
     if (activeRecorder?.isRecording()) {
       return { ok: false, error: 'Already recording' };
     }
     try {
-      const rec = new MediaElementRecorder();
       await rec.start(bitrate, captureId);
-      activeRecorder = rec;
-      activeCaptureId = captureId;
-      wireErrors(rec, captureId);
+      activate(rec, captureId);
       return { ok: true };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      logger.error('DOM capture start failed:', error);
-      return { ok: false, error };
+      logger.error('Capture start failed:', error);
+      return { ok: false, error, crossOrigin: err instanceof CrossOriginError };
     }
   }
 
@@ -145,20 +144,30 @@ if (WIN.__tabAudioRecorderLoaded) {
     }
     armedRecorder?.disarm();
     const rec = new MediaElementRecorder();
-    rec.onArmFired = () => {
-      activeRecorder = rec;
-      activeCaptureId = captureId;
+    const clearArmed = (): void => {
+      if (armedRecorder !== rec) return;
       armedRecorder = null;
       armedCaptureId = null;
-      wireErrors(rec, captureId);
+    };
+    const announceStart = (): void => {
       void browser.runtime.sendMessage({ type: 'ARMED_STARTED', payload: { captureId } });
     };
-    rec.onArmFailed = (reason) => {
-      if (armedRecorder === rec) {
-        armedRecorder = null;
-        armedCaptureId = null;
-      }
-      void browser.runtime.sendMessage({ type: 'RECORDING_ERROR', payload: { reason, captureId } });
+    rec.onArmFired = () => {
+      clearArmed();
+      activate(rec, captureId);
+      announceStart();
+    };
+    rec.onArmFailed = async (reason, crossOrigin) => {
+      clearArmed();
+      const result: ActionResult = crossOrigin
+        ? await handleStart(new MirrorRecorder(), bitrate, captureId)
+        : { ok: false, error: reason };
+      if (result.ok) announceStart();
+      else
+        void browser.runtime.sendMessage({
+          type: 'RECORDING_ERROR',
+          payload: { reason: result.error, captureId },
+        });
     };
     armedRecorder = rec;
     armedCaptureId = captureId;
@@ -166,57 +175,16 @@ if (WIN.__tabAudioRecorderLoaded) {
     return { ok: true };
   }
 
-  async function handleStartNetwork(url: string, captureId: string): Promise<ActionResult> {
-    if (activeRecorder?.isRecording()) {
-      return { ok: false, error: 'Already recording' };
-    }
-    const media = await new MediaElementRecorder().probe();
-    if (!media.playingSources.includes(url)) {
-      logger.debug('Ignoring network candidate without matching playback', { captureId, url });
+  async function handleStartWebAudio(bitrate: number, captureId: string): Promise<ActionResult> {
+    const rec = new WebAudioRecorder();
+    if (!(await rec.probe())) {
       return {
         ok: false,
         armable: true,
-        error: 'Detected URL is not the source of a currently playing media element',
+        error: 'No active Web Audio output detected on this page',
       };
     }
-    try {
-      const rec = new NetworkRecorder();
-      await rec.start(url, captureId);
-      activeRecorder = rec;
-      activeCaptureId = captureId;
-      wireErrors(rec, captureId);
-      return { ok: true };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      logger.error('Network capture start failed:', error);
-      return { ok: false, error };
-    }
-  }
-
-  async function handleStartWebAudio(bitrate: number, captureId: string): Promise<ActionResult> {
-    if (activeRecorder?.isRecording()) {
-      return { ok: false, error: 'Already recording' };
-    }
-    try {
-      const rec = new WebAudioRecorder();
-      const hasContexts = await rec.probe();
-      if (!hasContexts) {
-        return {
-          ok: false,
-          armable: true,
-          error: 'No active Web Audio output detected on this page',
-        };
-      }
-      await rec.start(bitrate, captureId);
-      activeRecorder = rec;
-      activeCaptureId = captureId;
-      wireErrors(rec, captureId);
-      return { ok: true };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      logger.error('WebAudio capture start failed:', error);
-      return { ok: false, error };
-    }
+    return handleStart(rec, bitrate, captureId);
   }
 
   async function handleStop(): Promise<ActionResult> {

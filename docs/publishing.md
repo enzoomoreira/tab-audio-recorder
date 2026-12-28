@@ -78,13 +78,16 @@ manual review, so justify the surface explicitly:
 >   required to tap the page's own `AudioContext` and to capture media elements
 >   the page never inserts into the DOM (detached `new Audio()` players). These
 >   hooks only mirror/observe audio; they never exfiltrate page data.
-> - `webRequest` (response headers only): detect audio stream URLs by
->   `Content-Type` for the network-fetch capture strategy.
 > - `webNavigation`: enumerate frames to route capture/stop to the right frame,
 >   and clear state on navigation.
 > - `tabs`: read the active tab's title/URL for recording metadata.
 > - `downloads`: export saved recordings to the user's Downloads folder.
 > - `alarms`: wake the background for recording limits and stop timeouts.
+>
+> Media from another site that the page may play but not read is loaded a second
+> time, muted, by the background page and recorded there. No response headers are
+> modified. The manifest sets `script-src 'self'` explicitly so the MV3 default
+> `upgrade-insecure-requests` does not apply to that request.
 >
 > DRM/EME-protected playback is detected and refused up front (no silent capture).
 

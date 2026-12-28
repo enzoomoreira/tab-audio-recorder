@@ -2,7 +2,7 @@
 
 A single Record button has to work across wildly different sites: a plain
 `<audio>` tag, a YouTube-style `<video>`, a web radio that streams MP3 over the
-network, and a synth that plays purely through the Web Audio API. Tab Audio
+network, often from another host, and a synth that plays purely through the Web Audio API. Tab Audio
 Recorder handles this with **three capture strategies tried in order**, each a
 fallback for the previous one. This document explains the order, what each
 strategy needs, and the per-strategy implementation details.
@@ -18,15 +18,15 @@ classes.
 startRecording(tabId)
   1. findFrameWithMedia(tabId)              -> a frame with an eligible playing media element?
         yes -> START_CAPTURE                -> MediaElementRecorder / MediaElementHook
-  2. findFrameWithStreamURL(tabId)          -> a sniffed audio stream URL?
-        yes -> START_NETWORK_CAPTURE        -> NetworkRecorder
+  2. media from another site, not readable? -> SecurityError from strategy 1
+        yes -> START_MIRROR_CAPTURE         -> MirrorRecorder / MirrorPlayer
   3. for each frame: START_WEBAUDIO_CAPTURE -> probe AudioContext, tap it
         yes -> WebAudioRecorder
   none -> { ok: false, error: 'No audio source detected ...' }
 ```
 
 The order is deliberate: element `captureStream` is the highest-fidelity and most
-common case, network fetch is exact when a discrete stream URL exists, and the
+common case, the mirror covers media the page itself may not read, and the
 Web Audio tap is the catch-all for synthesized audio that never touches a media
 element. The first strategy that returns `{ ok: true }` wins; the tab is marked
 `recording` and the optional max-duration timer is armed.
@@ -145,7 +145,8 @@ happen in the hook; this class just speaks a small `window.postMessage` protocol
 | `EL_STOP`                                          | `EL_STOPPED { ok, captureId, chunkCount, mimeType, ... }`       |
 | `EL_ARM { bitrate, captureId }`                    | `EL_ARM_FIRED { ok, captureId, error? }` (on eligible playback) |
 | `EL_CHUNK_ACK { captureId, sequence, ok, error? }` | `EL_CHUNK { captureId, sequence, blob, startedAt, endedAt }`    |
-| `EL_DISARM` / `EL_ABORT`                           | — (no reply)                                                    |
+| `EL_FOLLOW { captureId }`                          | `EL_FOLLOWED { ok, snapshot }`, then `EL_SNAPSHOT { snapshot }` |
+| `EL_DISARM` / `EL_ABORT` / `EL_UNFOLLOW`           | — (no reply)                                                    |
 | (passive listen)                                   | `EL_ERROR { error }` (spontaneous mid-capture)                  |
 
 - `probe()` (1s timeout) answers the `CHECK_MEDIA` frame check: has the page
@@ -168,49 +169,32 @@ happen in the hook; this class just speaks a small `window.postMessage` protocol
 > These tags route messages; they do not authenticate the MAIN world against the
 > page's own scripts.
 
-## Strategy 2: Network stream (fetch)
+## Strategy 2: Mirror (media the page may not read)
 
-Only eligible when the cached URL exactly matches `currentSrc` of a tracked
-media element currently playing with sound enabled in the same frame. A fetched
-or preloaded audio resource alone is not evidence of playback.
+A page may play media from another site without CORS, but not read it:
+`MediaRecorder` rejects the captured track with a `SecurityError`. The hook
+reports that failure as `crossOrigin`, and the orchestrator retries the same
+frame with `START_MIRROR_CAPTURE`. An armed capture falls back the same way,
+inside the content script.
 
-### Detection (`src/background/index.ts`)
+Extension pages may read any site covered by the host permissions, so the
+background replays the source and records the copy:
 
-`browser.webRequest.onHeadersReceived` watches every response and inspects its
-`Content-Type`. When it starts with `audio/`, or contains `mpegURL` (HLS) or
-`ogg`, the URL is cached for that `(tabId, frameId)` via
-`Orchestrator.onMediaURLDetected` -> `SessionState.addStreamURL`. This runs
-continuously in the background, so by the time the user clicks Record the URL is
-usually already cached.
+- `MirrorRecorder` (`src/content/MirrorRecorder.ts`) asks the hook to follow the
+  playing element (`EL_FOLLOW`). The hook answers `EL_FOLLOWED` and then sends an
+  `EL_SNAPSHOT` (source, position, rate, playing, live) on playback events and
+  once per second, forwarded to the background as `MIRROR_SYNC`.
+- `MirrorPlayer` (`src/background/MirrorPlayer.ts`) loads the source in a muted
+  element with `crossOrigin = 'use-credentials'` and records it through
+  `StreamRecorder`. It follows track changes, pauses and seeks, and corrects the
+  position when it differs by more than one second. Live streams are not seeked.
+- Chunks go straight from the background to IndexedDB, without `ChunkSink`.
 
-`findFrameWithStreamURL` then prefers the top frame's cached URL, falling back to
-the first frame that has one. Before fetching it, the content script probes the
-page hook again and checks its `playingSources`. A nonmatching candidate is
-skipped without error; the orchestrator continues to Web Audio and can arm if
-there is no eligible output. DOM capture still takes priority. Sources without
-a matching media element are not automatically fetched.
-
-### NetworkRecorder (`src/content/NetworkRecorder.ts`)
-
-- `start()` waits for a successful response with a readable body and its first
-  data read, with a 10-second initialization deadline. Startup failure rejects
-  the attempt so the orchestrator can continue to Web Audio. Response MIME types
-  and redirected URLs are also checked for playlists; this recorder does not
-  fetch or assemble HLS segments.
-- `fetch(url, { signal })` with an `AbortController`; response chunks are split
-  into pieces of at most 1 MiB, written through `ChunkSink`, and acknowledged
-  before reading further. No full-recording byte array is retained by this class.
-- `stop()` aborts the fetch, waits for the read loop and pending writes, then
-  reports the capture ID, committed chunk count and wall-clock duration.
-- MIME type uses the response `Content-Type` when available and not
-  `application/octet-stream`; otherwise it is guessed from the URL extension
-  (`.ogg`/`.opus` -> `audio/ogg`, `.aac` -> `audio/aac`, `.webm` -> `audio/webm`,
-  else `audio/mpeg`). Unknown original-export MIME types fail explicitly.
-- A network/storage failure after startup fires `onError`; startup failures reject
-  `start()` directly. A normal abort from `stop()` is silent.
-
-This strategy records the raw stream bytes as delivered — it does not go through
-`MediaRecorder`.
+Limits: the site receives a second request, without the page's `Referer` and with
+the default container's cookies, so it may refuse it; the error is reported. A
+`blob:` source created by the page cannot be loaded. Firefox upgrades media
+requests of extension pages to https, so sources available only over plain http
+fail, except on loopback hosts.
 
 ## Strategy 3: Web Audio API hook
 
@@ -304,7 +288,7 @@ strategy:
 | `15-arm-then-play.html`       | Arm before playback, then auto-capture on the next `play()` |
 | `16-scripted.html`            | Blank page scripted by `test/e2e/playback.test.ts`          |
 
-The **network strategy has no E2E fixture** — it is covered by
-`NetworkRecorder.test.ts` (unit) only. See
+The mirror strategy is covered by `playback.test.ts`, which plays media from the
+second test server. See
 [development.md](development.md#end-to-end-tests) for how the E2E harness drives
 the rest.

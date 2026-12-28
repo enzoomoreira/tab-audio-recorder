@@ -72,16 +72,15 @@ cannot clear the winner's active recording.
 
 ## SessionState (`src/shared/SessionState.ts`)
 
-Holds six maps and writes through to `storage.session` on every mutation:
+Holds five maps and writes through to `storage.session` on every mutation:
 
-| Map             | Key -> Value                    | Purpose                                         |
-| --------------- | ------------------------------- | ----------------------------------------------- |
-| `tabStates`     | tabId -> state                  | The state machine above                         |
-| `activeFrames`  | tabId -> frameId                | Which frame the active recorder is in           |
-| `tabStreamURLs` | tabId -> (frameId -> url)       | Audio stream URLs sniffed by `webRequest`       |
-| `deadlines`     | tabId -> timestamp in ms        | Recording limit or stop watchdog deadline       |
-| `errors`        | tabId -> message                | Capture/save failure exposed by `GET_TAB_STATE` |
-| `captures`      | tabId -> (frameId -> captureId) | Ownership of allocated capture sessions         |
+| Map            | Key -> Value                    | Purpose                                         |
+| -------------- | ------------------------------- | ----------------------------------------------- |
+| `tabStates`    | tabId -> state                  | The state machine above                         |
+| `activeFrames` | tabId -> frameId                | Which frame the active recorder is in           |
+| `deadlines`    | tabId -> timestamp in ms        | Recording limit or stop watchdog deadline       |
+| `errors`       | tabId -> message                | Capture/save failure exposed by `GET_TAB_STATE` |
+| `captures`     | tabId -> (frameId -> captureId) | Ownership of allocated capture sessions         |
 
 `storage.session` is **in-memory and cleared on browser restart** — which is
 exactly the lifetime of an in-flight recording, so it is the right backing store.
@@ -137,9 +136,13 @@ Cleanup is performed by these paths:
 - **`browser.webNavigation.onCommitted` on the top or active frame** — navigating away
   destroys the content script (and any in-flight `MediaRecorder`), so the
   orchestrator must not keep believing the tab is recording. Navigation of
-  another iframe removes its cached stream URL without clearing the recording.
-- **`clearTab`** schedules interruption of its capture sessions, cancels local
-  timers and the browser alarm, and drops the tab's entries from all six maps.
+  another iframe does not clear the recording.
+- **Mirror captures** live in background memory. The page reports its playback at
+  least once per second, which also keeps the event page awake. If the background
+  restarts anyway, the next report is refused and the recording ends as
+  interrupted with its committed audio.
+- **`clearTab`** stops any mirror, schedules interruption of its capture sessions, cancels local
+  timers and the browser alarm, and drops the tab's entries from all five maps.
   Failure paths then retain their error message. Completed sessions remain complete;
   nonempty unfinished sessions retain committed chunks, and empty sessions are removed.
 

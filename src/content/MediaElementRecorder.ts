@@ -5,6 +5,9 @@ import type { IRecorder, CaptureResult } from '../types';
 
 const logger = createLogger('MediaElementRecorder');
 
+/** The page plays media from another site that it is not allowed to read. */
+export class CrossOriginError extends Error {}
+
 // ISOLATED-world driver for the MAIN-world MediaElementHook. The element (which
 // may be detached from the DOM) lives in the page world and is unreachable from
 // here, so detection and capture both happen in the hook; this class just speaks
@@ -20,7 +23,7 @@ export class MediaElementRecorder implements IRecorder {
   // Invoked when an armed capture auto-starts (the played element triggered it)
   // or when that auto-start failed (e.g. DRM content).
   onArmFired: (() => void) | null = null;
-  onArmFailed: ((reason: string) => void) | null = null;
+  onArmFailed: ((reason: string, crossOrigin: boolean) => void) | null = null;
 
   private installErrorListener(): void {
     this.disposeErrorListener = onPageMessage<{ error?: string; captureId: string }>(
@@ -45,22 +48,24 @@ export class MediaElementRecorder implements IRecorder {
   // element becomes eligible for capture. On success it transitions to recording (and an
   // error listener is installed, mirroring start()); on failure it reports back.
   private installArmListener(): void {
-    this.disposeArmListener = onPageMessage<{ ok?: boolean; error?: string; captureId: string }>(
-      'EL_ARM_FIRED',
-      (data) => {
-        if (data.captureId !== this.sink?.captureId) return;
-        this.removeArmListener();
-        if (data.ok) {
-          this.recording = true;
-          this.installErrorListener();
-          this.onArmFired?.();
-        } else {
-          this.sink?.dispose();
-          this.sink = null;
-          this.onArmFailed?.(data.error ?? 'Armed capture failed');
-        }
-      },
-    );
+    this.disposeArmListener = onPageMessage<{
+      ok?: boolean;
+      error?: string;
+      crossOrigin?: boolean;
+      captureId: string;
+    }>('EL_ARM_FIRED', (data) => {
+      if (data.captureId !== this.sink?.captureId) return;
+      this.removeArmListener();
+      if (data.ok) {
+        this.recording = true;
+        this.installErrorListener();
+        this.onArmFired?.();
+      } else {
+        this.sink?.dispose();
+        this.sink = null;
+        this.onArmFailed?.(data.error ?? 'Armed capture failed', data.crossOrigin === true);
+      }
+    });
   }
 
   private removeArmListener(): void {
@@ -69,17 +74,12 @@ export class MediaElementRecorder implements IRecorder {
   }
 
   /** What the page has played: any capturable element, and whether one is playing now. */
-  async probe(): Promise<{ found: boolean; playing: boolean; playingSources: string[] }> {
+  async probe(): Promise<{ found: boolean; playing: boolean }> {
     postToPage({ type: 'EL_PROBE' });
     try {
-      const reply = await waitForReply<{
-        found: boolean;
-        playing: boolean;
-        playingSources: string[];
-      }>('EL_PROBE_RESULT', 1000);
-      return reply;
+      return await waitForReply<{ found: boolean; playing: boolean }>('EL_PROBE_RESULT', 1000);
     } catch {
-      return { found: false, playing: false, playingSources: [] };
+      return { found: false, playing: false };
     }
   }
 
@@ -124,12 +124,15 @@ export class MediaElementRecorder implements IRecorder {
     this.sink.listen('EL_');
     postToPage({ type: 'EL_START', bitrate, captureId });
     try {
-      const reply = await waitForReply<{ ok: boolean; error?: string }>(
+      const reply = await waitForReply<{ ok: boolean; error?: string; crossOrigin?: boolean }>(
         'EL_STARTED',
         10_000,
         captureId,
       );
-      if (!reply.ok) throw new Error(reply.error ?? 'Failed to start capture');
+      if (!reply.ok) {
+        const error = reply.error ?? 'Failed to start capture';
+        throw reply.crossOrigin ? new CrossOriginError(error) : new Error(error);
+      }
     } catch (error) {
       this.abort();
       throw error;
