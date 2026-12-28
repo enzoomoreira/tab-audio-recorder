@@ -1,5 +1,5 @@
 import { StreamRecorder } from '../shared/StreamRecorder';
-import { TAG, TAG_PAGE } from './pageBridge';
+import { TAG, TAG_PAGE, type HookPrefix } from './pageBridge';
 
 const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const MAX_PENDING_CHUNKS = 16;
@@ -40,7 +40,7 @@ export class PageCapture {
   >();
 
   constructor(
-    private readonly prefix: 'EL_' | '',
+    private readonly prefix: HookPrefix,
     private readonly onReleased: () => void,
   ) {}
 

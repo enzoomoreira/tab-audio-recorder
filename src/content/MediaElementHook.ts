@@ -292,10 +292,7 @@ import type { PlaybackSnapshot } from '../types';
       capture.acknowledge(command);
     } else if (command.type === 'EL_PROBE') {
       logger.debug('Media probe', JSON.stringify(tracked.map(describeElement)));
-      capture.reply('PROBE_RESULT', {
-        found: tracked.length > 0,
-        playing: tracked.some(isPlaying),
-      });
+      capture.reply('PROBE_RESULT', { playing: tracked.some(isPlaying) });
     } else if (command.type === 'EL_START') {
       void handleStart(command.bitrate ?? 128_000, command.captureId ?? '');
     } else if (command.type === 'EL_STOP') {
@@ -308,6 +305,9 @@ import type { PlaybackSnapshot } from '../types';
       capture.captureId = command.captureId ?? '';
       armed = true;
       armBitrate = command.bitrate ?? 128_000;
+      // Playback may have started between the background's probe and this command.
+      const playing = pickElement();
+      if (playing) observePlayback(playing);
     } else if (command.type === 'EL_DISARM') {
       armed = false;
       if (starting) handleAbort();

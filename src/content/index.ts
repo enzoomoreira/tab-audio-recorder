@@ -1,6 +1,5 @@
-import { CrossOriginError, MediaElementRecorder } from './MediaElementRecorder';
+import { CrossOriginError, PageRecorder } from './PageRecorder';
 import { MirrorRecorder } from './MirrorRecorder';
-import { WebAudioRecorder } from './WebAudioRecorder';
 import { createLogger, setVerbose } from '../shared/Logger';
 import { getSettings, onSettingsChanged } from '../shared/Settings';
 import { postToPage } from './pageBridge';
@@ -28,11 +27,9 @@ if (WIN.__tabAudioRecorderLoaded) {
 
   let activeRecorder: IRecorder | null = null;
   let activeCaptureId: string | null = null;
-  // A media-element recorder waiting for eligible playback to auto-start. Distinct
-  // from activeRecorder: it is not yet recording, only armed. Promoted to
-  // activeRecorder once it fires.
-  let armedRecorder: MediaElementRecorder | null = null;
-  let armedCaptureId: string | null = null;
+  // Recorders waiting for eligible playback to auto-start. Distinct from
+  // activeRecorder: they are not recording yet. The one that fires is promoted.
+  let armed: { captureId: string; recorders: PageRecorder[] } | null = null;
 
   // Make a started recorder the active one. A failure mid-capture (not triggered
   // by stop) clears local state and notifies the background.
@@ -58,17 +55,15 @@ if (WIN.__tabAudioRecorderLoaded) {
           ? message.payload.captureId
           : undefined,
       activeCaptureId,
-      armedCaptureId,
+      armedCaptureId: armed?.captureId,
     });
     if (message.type === 'CHECK_MEDIA') {
-      return new MediaElementRecorder()
-        .probe()
-        .then((r) => ({ found: r.found, playing: r.playing }));
+      return new PageRecorder('EL_').probe().then((playing) => ({ playing }));
     }
 
     if (message.type === 'START_CAPTURE') {
       const { bitrate, captureId } = message.payload;
-      return handleStart(new MediaElementRecorder(), bitrate, captureId);
+      return handleStart(new PageRecorder('EL_'), bitrate, captureId);
     }
 
     if (message.type === 'START_MIRROR_CAPTURE') {
@@ -91,10 +86,7 @@ if (WIN.__tabAudioRecorderLoaded) {
     }
 
     if (message.type === 'DISARM_CAPTURE') {
-      if (message.payload.captureId !== armedCaptureId) return Promise.resolve({ ok: true });
-      armedRecorder?.disarm();
-      armedRecorder = null;
-      armedCaptureId = null;
+      if (message.payload.captureId === armed?.captureId) disarm();
       return Promise.resolve({ ok: true });
     }
 
@@ -104,11 +96,7 @@ if (WIN.__tabAudioRecorderLoaded) {
         activeRecorder = null;
         activeCaptureId = null;
       }
-      if (message.payload.captureId === armedCaptureId) {
-        armedRecorder?.disarm();
-        armedRecorder = null;
-        armedCaptureId = null;
-      }
+      if (message.payload.captureId === armed?.captureId) disarm();
       return Promise.resolve({ ok: true });
     }
 
@@ -134,49 +122,51 @@ if (WIN.__tabAudioRecorderLoaded) {
     }
   }
 
-  // Arms a media-element recorder. Capture does not start now -- the MAIN-world
-  // hook starts it when playback becomes eligible and signals back via
-  // onArmFired, at which point the recorder becomes the active one and the
-  // background is told to flip the tab to 'recording'.
+  // Arms both page hooks. Capture does not start now -- the first hook to see
+  // eligible playback starts it and signals back via onArmFired, at which point
+  // its recorder becomes the active one, the other is disarmed and the background
+  // is told to flip the tab to 'recording'.
   function handleArm(bitrate: number, captureId: string): ActionResult {
     if (activeRecorder?.isRecording()) {
       return { ok: false, error: 'Already recording' };
     }
-    armedRecorder?.disarm();
-    const rec = new MediaElementRecorder();
-    const clearArmed = (): void => {
-      if (armedRecorder !== rec) return;
-      armedRecorder = null;
-      armedCaptureId = null;
-    };
+    disarm();
+    const recorders = [new PageRecorder('EL_'), new PageRecorder('WA_')];
+    armed = { captureId, recorders };
     const announceStart = (): void => {
       void browser.runtime.sendMessage({ type: 'ARMED_STARTED', payload: { captureId } });
     };
-    rec.onArmFired = () => {
-      clearArmed();
-      activate(rec, captureId);
-      announceStart();
-    };
-    rec.onArmFailed = async (reason, crossOrigin) => {
-      clearArmed();
-      const result: ActionResult = crossOrigin
-        ? await handleStart(new MirrorRecorder(), bitrate, captureId)
-        : { ok: false, error: reason };
-      if (result.ok) announceStart();
-      else
-        void browser.runtime.sendMessage({
-          type: 'RECORDING_ERROR',
-          payload: { reason: result.error, captureId },
-        });
-    };
-    armedRecorder = rec;
-    armedCaptureId = captureId;
-    rec.arm(bitrate, captureId);
+    for (const rec of recorders) {
+      rec.onArmFired = () => {
+        disarm(rec);
+        activate(rec, captureId);
+        announceStart();
+      };
+      rec.onArmFailed = async (reason, crossOrigin) => {
+        disarm(rec);
+        const result: ActionResult = crossOrigin
+          ? await handleStart(new MirrorRecorder(), bitrate, captureId)
+          : { ok: false, error: reason };
+        if (result.ok) announceStart();
+        else
+          void browser.runtime.sendMessage({
+            type: 'RECORDING_ERROR',
+            payload: { reason: result.error, captureId },
+          });
+      };
+      rec.arm(bitrate, captureId);
+    }
     return { ok: true };
   }
 
+  /** Cancel the pending arm, except for the recorder that already fired. */
+  function disarm(fired?: PageRecorder): void {
+    for (const rec of armed?.recorders ?? []) if (rec !== fired) rec.disarm();
+    armed = null;
+  }
+
   async function handleStartWebAudio(bitrate: number, captureId: string): Promise<ActionResult> {
-    const rec = new WebAudioRecorder();
+    const rec = new PageRecorder('WA_');
     if (!(await rec.probe())) {
       return {
         ok: false,

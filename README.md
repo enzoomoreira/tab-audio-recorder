@@ -91,8 +91,8 @@ a WebExtension:
   typed message bus, runs the three-strategy `startRecording`, and the
   save/export/prune pipeline. State is persisted to `storage.session` so it
   survives the non-persistent MV3 background being suspended mid-recording.
-- `src/content/` — the capture strategies (`MediaElementRecorder`,
-  `MirrorRecorder`, `WebAudioRecorder`) plus their `document_start` MAIN-world
+- `src/content/` — the capture strategies (`PageRecorder`,
+  `MirrorRecorder`) plus their `document_start` MAIN-world
   hooks `MediaElementHook` (taps played media elements, including detached ones)
   and `AudioContextHook` (Web Audio tap).
 - `src/popup/`, `src/app/` — the two UI surfaces. `app/` is the unified

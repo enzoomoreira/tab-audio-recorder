@@ -111,6 +111,35 @@ describe('E2E playback changes', () => {
     expect(result?.tones).not.toContain(0);
   }, 60_000);
 
+  it('auto-captures Web Audio once armed, but not a silent context', async () => {
+    await inPage(
+      `window.context = new AudioContext();
+       window.gain = new GainNode(context, { gain: 0 });
+       const tone = new OscillatorNode(context, { frequency: 880 });
+       tone.connect(gain).connect(context.destination);`,
+    );
+    await armRecording(ctx.driver);
+    await sleep(1000);
+    // Starting the oscillator is what the armed tab must react to.
+    await inPage(
+      `const tone = new OscillatorNode(context, { frequency: 880 });
+       tone.connect(context.destination); tone.start();`,
+    );
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    const result = await analyzeRecording(ctx.driver);
+    expect(result?.tones).toContain(880);
+    expect(result?.tones).not.toContain(0);
+  }, 60_000);
+
+  it('starts right away when armed while media is already playing', async () => {
+    await inPage(`window.player = new Audio(sineWavUrl(30, 440)); await player.play();`);
+    await armRecording(ctx.driver);
+    await sleep(3000);
+    await stopRecording(ctx.driver);
+    expect((await analyzeRecording(ctx.driver))?.tones).toContain(440);
+  }, 60_000);
+
   it('auto-captures cross-site media once armed', async () => {
     await armRecording(ctx.driver);
     await sleep(1000);

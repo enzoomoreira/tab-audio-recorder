@@ -196,8 +196,11 @@ async function findFrameWithMedia(tabId: number): Promise<number | null> {
   const frameIds = await listFrameIds(tabId);
   for (const frameId of frameIds) {
     try {
-      const reply: { found: boolean; playing: boolean } | undefined =
-        await browser.tabs.sendMessage(tabId, { type: 'CHECK_MEDIA' }, { frameId });
+      const reply: { playing: boolean } | undefined = await browser.tabs.sendMessage(
+        tabId,
+        { type: 'CHECK_MEDIA' },
+        { frameId },
+      );
       if (reply?.playing) return frameId;
     } catch {
       // Frame may not have our content script (chrome://, about:, etc.).

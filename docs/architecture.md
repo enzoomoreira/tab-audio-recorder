@@ -72,9 +72,9 @@ Where to look when you are changing a given concern:
 | Save / export / prune pipeline         | `src/background/RecordingsService.ts`                                                         |
 | Toolbar badge                          | `src/background/badge.ts`                                                                     |
 | Per-tab state + persistence            | `src/shared/SessionState.ts`                                                                  |
-| Element capture strategy               | `src/content/MediaElementRecorder.ts` + `src/content/MediaElementHook.ts`                     |
+| Element capture strategy               | `src/content/PageRecorder.ts` + `src/content/MediaElementHook.ts`                             |
 | Mirror capture strategy                | `src/content/MirrorRecorder.ts` + `src/background/MirrorPlayer.ts`                            |
-| Web Audio capture strategy             | `src/content/WebAudioRecorder.ts` + `src/content/AudioContextHook.ts`                         |
+| Web Audio capture strategy             | `src/content/PageRecorder.ts` + `src/content/AudioContextHook.ts`                             |
 | Content-script message handler         | `src/content/index.ts`                                                                        |
 | Ordered chunk writes + acknowledgments | `src/content/ChunkSink.ts`                                                                    |
 | Persistence (IndexedDB)                | `src/shared/Repository.ts`                                                                    |
@@ -112,35 +112,35 @@ There are two messaging shapes in play:
 
 ### Message catalog
 
-| Message                  | Direction                 | Shape            | Purpose                                                            |
-| ------------------------ | ------------------------- | ---------------- | ------------------------------------------------------------------ |
-| `GET_TAB_STATE`          | Popup -> Background       | request/response | Read tab state, error and committed recording progress             |
-| `TOGGLE_RECORDING`       | Popup -> Background       | request/response | One button: stop / disarm / start-now / arm, by state              |
-| `OPEN_APP`               | Popup -> Background       | proactive        | Open/focus the app tab, deep-linked to a section                   |
-| `CHECK_MEDIA`            | Background -> Content     | request/response | "Is a media element playing in this frame?" (`{ found, playing }`) |
-| `START_CAPTURE`          | Background -> Content     | request/response | Start media-element (`captureStream`) capture                      |
-| `START_MIRROR_CAPTURE`   | Background -> Content     | request/response | Start mirror capture of media the page cannot read                 |
-| `START_WEBAUDIO_CAPTURE` | Background -> Content     | request/response | Start Web Audio capture                                            |
-| `STOP_CAPTURE`           | Background -> Content     | request/response | Stop the active recorder in the frame                              |
-| `ARM_CAPTURE`            | Background -> Content     | request/response | Arm the element hook to auto-capture the next play                 |
-| `DISARM_CAPTURE`         | Background -> Content     | request/response | Cancel a pending arm                                               |
-| `ABORT_CAPTURE`          | Background -> Content     | request/response | Discard an armed capture a losing frame started                    |
-| `CAPTURE_CHUNK`          | Content -> Background     | request/response | Commit the next ordered audio chunk and acknowledge storage        |
-| `MIRROR_START`           | Content -> Background     | request/response | Start replaying and recording the page's media source              |
-| `MIRROR_SYNC`            | Content -> Background     | request/response | Report source, position and play state to the mirror               |
-| `MIRROR_STOP`            | Content -> Background     | request/response | Finish the mirror and return its `CaptureResult`                   |
-| `MIRROR_ABORT`           | Content -> Background     | proactive        | Discard the mirror                                                 |
-| `RECORDING_COMPLETE`     | Content -> Background     | proactive        | Finalize a capture ID and expected chunk count                     |
-| `RECORDING_ERROR`        | Content -> Background     | proactive        | Report a mid-capture failure                                       |
-| `ARMED_STARTED`          | Content -> Background     | proactive        | An armed frame auto-started capture on `play()`                    |
-| `LIST_RECORDINGS`        | App -> Background         | request/response | Query metadata (filter + sort)                                     |
-| `DELETE_RECORDING`       | App -> Background         | request/response | Delete metadata and stored audio, including chunks                 |
-| `GET_BLOB`               | App -> Background         | request/response | Fetch a blob for in-page playback                                  |
-| `EXPORT_RECORDING`       | App -> Background         | request/response | Run the export pipeline for one recording                          |
-| `TEST_START_RECORDING`   | Test bridge -> Background | request/response | E2E-only; stripped from production                                 |
-| `TEST_STOP_RECORDING`    | Test bridge -> Background | request/response | E2E-only; stripped from production                                 |
-| `TEST_ARM_RECORDING`     | Test bridge -> Background | request/response | E2E-only; stripped from production                                 |
-| `TEST_GET_LOGS`          | Test bridge -> Background | request/response | E2E-only; returns the background log buffer                        |
+| Message                  | Direction                 | Shape            | Purpose                                                     |
+| ------------------------ | ------------------------- | ---------------- | ----------------------------------------------------------- |
+| `GET_TAB_STATE`          | Popup -> Background       | request/response | Read tab state, error and committed recording progress      |
+| `TOGGLE_RECORDING`       | Popup -> Background       | request/response | One button: stop / disarm / start-now / arm, by state       |
+| `OPEN_APP`               | Popup -> Background       | proactive        | Open/focus the app tab, deep-linked to a section            |
+| `CHECK_MEDIA`            | Background -> Content     | request/response | "Is a media element playing in this frame?" (`{ playing }`) |
+| `START_CAPTURE`          | Background -> Content     | request/response | Start media-element (`captureStream`) capture               |
+| `START_MIRROR_CAPTURE`   | Background -> Content     | request/response | Start mirror capture of media the page cannot read          |
+| `START_WEBAUDIO_CAPTURE` | Background -> Content     | request/response | Start Web Audio capture                                     |
+| `STOP_CAPTURE`           | Background -> Content     | request/response | Stop the active recorder in the frame                       |
+| `ARM_CAPTURE`            | Background -> Content     | request/response | Arm the element hook to auto-capture the next play          |
+| `DISARM_CAPTURE`         | Background -> Content     | request/response | Cancel a pending arm                                        |
+| `ABORT_CAPTURE`          | Background -> Content     | request/response | Discard an armed capture a losing frame started             |
+| `CAPTURE_CHUNK`          | Content -> Background     | request/response | Commit the next ordered audio chunk and acknowledge storage |
+| `MIRROR_START`           | Content -> Background     | request/response | Start replaying and recording the page's media source       |
+| `MIRROR_SYNC`            | Content -> Background     | request/response | Report source, position and play state to the mirror        |
+| `MIRROR_STOP`            | Content -> Background     | request/response | Finish the mirror and return its `CaptureResult`            |
+| `MIRROR_ABORT`           | Content -> Background     | proactive        | Discard the mirror                                          |
+| `RECORDING_COMPLETE`     | Content -> Background     | proactive        | Finalize a capture ID and expected chunk count              |
+| `RECORDING_ERROR`        | Content -> Background     | proactive        | Report a mid-capture failure                                |
+| `ARMED_STARTED`          | Content -> Background     | proactive        | An armed frame auto-started capture on `play()`             |
+| `LIST_RECORDINGS`        | App -> Background         | request/response | Query metadata (filter + sort)                              |
+| `DELETE_RECORDING`       | App -> Background         | request/response | Delete metadata and stored audio, including chunks          |
+| `GET_BLOB`               | App -> Background         | request/response | Fetch a blob for in-page playback                           |
+| `EXPORT_RECORDING`       | App -> Background         | request/response | Run the export pipeline for one recording                   |
+| `TEST_START_RECORDING`   | Test bridge -> Background | request/response | E2E-only; stripped from production                          |
+| `TEST_STOP_RECORDING`    | Test bridge -> Background | request/response | E2E-only; stripped from production                          |
+| `TEST_ARM_RECORDING`     | Test bridge -> Background | request/response | E2E-only; stripped from production                          |
+| `TEST_GET_LOGS`          | Test bridge -> Background | request/response | E2E-only; returns the background log buffer                 |
 
 > Note: the background<->MAIN-world hooks do **not** use this bus. The MAIN
 > world cannot call `browser.*`, so the ISOLATED drivers (`WebAudioRecorder`,

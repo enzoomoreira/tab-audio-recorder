@@ -16,6 +16,8 @@
   filled in when a recording is read, so existing recordings benefit too.
 - A playing video without an audio track no longer blocks the capture of the
   audio playing next to it.
+- An armed tab now also starts on sound produced through the Web Audio API, and on
+  media that began playing just before the tab was armed.
 
 ### Removed
 

@@ -1,4 +1,4 @@
-import { onPageMessage, postToPage } from './pageBridge';
+import { onPageMessage, postToPage, type HookPrefix } from './pageBridge';
 import type { ActionResult, CaptureTiming } from '../types';
 import { createLogger } from '../shared/Logger';
 
@@ -85,7 +85,7 @@ export class ChunkSink {
     return write;
   }
 
-  listen(prefix: string): void {
+  listen(prefix: HookPrefix): void {
     type Chunk = { type?: string; captureId: string; sequence: number; blob: Blob } & CaptureTiming;
     this.removeListener = onPageMessage<Chunk>(`${prefix}CHUNK`, (chunk): void => {
       if (chunk.captureId !== this.captureId) return;

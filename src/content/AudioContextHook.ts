@@ -130,7 +130,9 @@ import { onPageCommand, PageCapture } from './PageCapture';
     w.webkitAudioContext = wrapCtor(w.webkitAudioContext);
   }
 
-  const capture = new PageCapture('', () => {});
+  const ARM_POLL_MS = 50;
+  const capture = new PageCapture('WA_', () => {});
+  let disarm: (() => void) | null = null;
 
   function connectedContexts(): AudioContext[] {
     for (const ctx of allContexts) {
@@ -149,6 +151,40 @@ import { onPageCommand, PageCapture } from './PageCapture';
       currentTime: ctx.currentTime,
       sampleRate: ctx.sampleRate,
       outputConnections: connectionCounts.get(ctx) ?? 0,
+    };
+  }
+
+  /** Meter a context's output; the returned function tells whether it has carried sound lately. */
+  function meter(ctx: AudioContext): () => boolean {
+    const analyser = new AnalyserNode(ctx, { fftSize: 32768 });
+    ctx.createMediaStreamSource(getTap(ctx).stream).connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    return (): boolean => {
+      analyser.getFloatTimeDomainData(samples);
+      return samples.some((value) => value !== 0);
+    };
+  }
+
+  // Pages often connect a context long before it makes a sound, or never use it
+  // for the audio the user wants. Waiting for a signal keeps an armed tab from
+  // recording that silence.
+  function arm(bitrate: number, id: string): void {
+    disarm?.();
+    capture.captureId = id;
+    const meters = new Map<AudioContext, () => boolean>();
+    const timer = setInterval(() => {
+      for (const ctx of connectedContexts()) {
+        const audible = meters.get(ctx) ?? meter(ctx);
+        meters.set(ctx, audible);
+        if (!audible()) continue;
+        disarm?.();
+        capture.reply('ARM_FIRED', { ...beginCapture(bitrate, id) });
+        return;
+      }
+    }, ARM_POLL_MS);
+    disarm = (): void => {
+      clearInterval(timer);
+      disarm = null;
     };
   }
 
@@ -178,19 +214,27 @@ import { onPageCommand, PageCapture } from './PageCapture';
 
   onPageCommand((command) => {
     if (typeof command.verboseLogging === 'boolean') setVerbose(command.verboseLogging);
-    if (['STOP', 'ABORT'].includes(command.type ?? '') && command.captureId !== capture.captureId)
+    if (
+      ['WA_STOP', 'WA_ABORT', 'WA_DISARM'].includes(command.type ?? '') &&
+      command.captureId !== capture.captureId
+    )
       return;
-    if (command.type === 'CHUNK_ACK') {
+    if (command.type === 'WA_CHUNK_ACK') {
       capture.acknowledge(command);
-    } else if (command.type === 'PROBE') {
+    } else if (command.type === 'WA_PROBE') {
       logger.debug('Context probe', JSON.stringify([...allContexts].map(describeContext)));
-      capture.reply('PROBE_RESULT', { hasContexts: connectedContexts().length > 0 });
-    } else if (command.type === 'START') {
+      capture.reply('PROBE_RESULT', { playing: connectedContexts().length > 0 });
+    } else if (command.type === 'WA_START') {
       const id = command.captureId ?? '';
       capture.reply('STARTED', { captureId: id, ...beginCapture(command.bitrate ?? 128_000, id) });
-    } else if (command.type === 'STOP') {
+    } else if (command.type === 'WA_STOP') {
       void capture.stop();
-    } else if (command.type === 'ABORT') {
+    } else if (command.type === 'WA_ARM') {
+      arm(command.bitrate ?? 128_000, command.captureId ?? '');
+    } else if (command.type === 'WA_DISARM') {
+      disarm?.();
+    } else if (command.type === 'WA_ABORT') {
+      disarm?.();
       capture.abort();
     }
   });

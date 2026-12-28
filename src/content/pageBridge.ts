@@ -1,13 +1,16 @@
 // Shared ISOLATED-world <-> MAIN-world postMessage plumbing for the content
 // recorders. The element and Web Audio strategies each pair an ISOLATED-world
-// driver (MediaElementRecorder / WebAudioRecorder) with a self-contained
-// MAIN-world hook, and both speak the same tagged protocol. The transport --
+// driver (a PageRecorder) with a MAIN-world hook, and both speak the same tagged
+// protocol. The transport --
 // posting to the page, awaiting a typed reply, and subscribing to spontaneous
 // messages -- lives here once instead of being copied into each driver.
 
 import { createLogger, isVerbose } from '../shared/Logger';
 
 const logger = createLogger('PageBridge');
+
+/** Message prefix of each MAIN-world hook: media elements or Web Audio. */
+export type HookPrefix = 'EL_' | 'WA_';
 
 export const TAG = 'tab-audio-recorder';
 export const TAG_PAGE = 'tab-audio-recorder-page';
@@ -47,9 +50,7 @@ export function waitForReply<T>(type: string, timeoutMs = 10_000, captureId?: st
         captureId: data.captureId,
         ok: data.ok,
         error: data.error,
-        found: data.found,
         playing: data.playing,
-        hasContexts: data.hasContexts,
         chunkCount: data.chunkCount,
         mimeType: data.mimeType,
         durationMs: data.durationMs,

@@ -1,18 +1,22 @@
 import { ChunkSink } from './ChunkSink';
 import { createLogger } from '../shared/Logger';
-import { onPageMessage, postToPage, waitForReply } from './pageBridge';
+import { onPageMessage, postToPage, waitForReply, type HookPrefix } from './pageBridge';
 import type { IRecorder, CaptureResult } from '../types';
 
-const logger = createLogger('MediaElementRecorder');
+const logger = createLogger('PageRecorder');
 
 /** The page plays media from another site that it is not allowed to read. */
 export class CrossOriginError extends Error {}
 
-// ISOLATED-world driver for the MAIN-world MediaElementHook. The element (which
-// may be detached from the DOM) lives in the page world and is unreachable from
-// here, so detection and capture both happen in the hook; this class just speaks
-// the postMessage protocol (see pageBridge.ts).
-export class MediaElementRecorder implements IRecorder {
+/**
+ * ISOLATED-world driver for one of the MAIN-world hooks: 'EL_' for MediaElementHook,
+ * 'WA_' for AudioContextHook. What plays lives in the page world and is unreachable
+ * from here, so detection and capture happen in the hook; this class speaks the
+ * postMessage protocol (see pageBridge.ts) and stores the chunks.
+ */
+export class PageRecorder implements IRecorder {
+  constructor(private readonly prefix: HookPrefix) {}
+
   private recording = false;
   private sink: ChunkSink | null = null;
   private disposeErrorListener: (() => void) | null = null;
@@ -20,21 +24,21 @@ export class MediaElementRecorder implements IRecorder {
 
   // Invoked if the page-world recorder errors spontaneously mid-capture.
   onError: ((reason: string) => void) | null = null;
-  // Invoked when an armed capture auto-starts (the played element triggered it)
+  // Invoked when an armed capture auto-starts (playback in the page triggered it)
   // or when that auto-start failed (e.g. DRM content).
   onArmFired: (() => void) | null = null;
   onArmFailed: ((reason: string, crossOrigin: boolean) => void) | null = null;
 
   private installErrorListener(): void {
     this.disposeErrorListener = onPageMessage<{ error?: string; captureId: string }>(
-      'EL_ERROR',
+      `${this.prefix}ERROR`,
       (data) => {
         if (data.captureId !== this.sink?.captureId) return;
         this.recording = false;
         this.sink?.dispose();
         this.sink = null;
         this.removeErrorListener();
-        this.onError?.(data.error ?? 'Media element capture error');
+        this.onError?.(data.error ?? 'Page capture error');
       },
     );
   }
@@ -44,8 +48,8 @@ export class MediaElementRecorder implements IRecorder {
     this.disposeErrorListener = null;
   }
 
-  // Listens for the spontaneous EL_ARM_FIRED the hook sends when an armed
-  // element becomes eligible for capture. On success it transitions to recording (and an
+  // Listens for the spontaneous ARM_FIRED the hook sends when playback becomes
+  // eligible for capture. On success it transitions to recording (and an
   // error listener is installed, mirroring start()); on failure it reports back.
   private installArmListener(): void {
     this.disposeArmListener = onPageMessage<{
@@ -53,7 +57,7 @@ export class MediaElementRecorder implements IRecorder {
       error?: string;
       crossOrigin?: boolean;
       captureId: string;
-    }>('EL_ARM_FIRED', (data) => {
+    }>(`${this.prefix}ARM_FIRED`, (data) => {
       if (data.captureId !== this.sink?.captureId) return;
       this.removeArmListener();
       if (data.ok) {
@@ -73,27 +77,28 @@ export class MediaElementRecorder implements IRecorder {
     this.disposeArmListener = null;
   }
 
-  /** What the page has played: any capturable element, and whether one is playing now. */
-  async probe(): Promise<{ found: boolean; playing: boolean }> {
-    postToPage({ type: 'EL_PROBE' });
+  /** Whether something capturable is playing in this frame now. */
+  async probe(): Promise<boolean> {
+    postToPage({ type: `${this.prefix}PROBE` });
     try {
-      return await waitForReply<{ found: boolean; playing: boolean }>('EL_PROBE_RESULT', 1000);
+      const reply = await waitForReply<{ playing: boolean }>(`${this.prefix}PROBE_RESULT`, 1000);
+      return reply.playing;
     } catch {
-      return { found: false, playing: false };
+      return false;
     }
   }
 
-  /** Arm the hook to capture when a media element starts eligible playback. */
+  /** Arm the hook to capture as soon as something eligible plays. */
   arm(bitrate: number, captureId: string): void {
     this.sink?.dispose();
     this.sink = new ChunkSink(captureId);
-    this.sink.listen('EL_');
+    this.sink.listen(this.prefix);
     this.installArmListener();
-    postToPage({ type: 'EL_ARM', bitrate, captureId });
-    logger.info('Media element capture armed, bitrate:', bitrate);
+    postToPage({ type: `${this.prefix}ARM`, bitrate, captureId });
+    logger.info('Page capture armed, bitrate:', bitrate);
   }
 
-  /** Cancel a pending arm (no element has played yet). */
+  /** Cancel a pending arm (nothing has played yet). */
   disarm(): void {
     const pending = this.disposeArmListener !== null;
     const captureId = this.sink?.captureId;
@@ -102,8 +107,8 @@ export class MediaElementRecorder implements IRecorder {
       this.sink?.dispose();
       this.sink = null;
     }
-    postToPage({ type: pending ? 'EL_ABORT' : 'EL_DISARM', captureId });
-    logger.info('Media element capture disarmed');
+    postToPage({ type: pending ? `${this.prefix}ABORT` : `${this.prefix}DISARM`, captureId });
+    logger.info('Page capture disarmed');
   }
 
   /** Discard an in-flight capture without producing a recording (multi-frame race). */
@@ -114,18 +119,18 @@ export class MediaElementRecorder implements IRecorder {
     this.sink = null;
     this.removeArmListener();
     this.removeErrorListener();
-    postToPage({ type: 'EL_ABORT', captureId });
-    logger.info('Media element capture aborted');
+    postToPage({ type: `${this.prefix}ABORT`, captureId });
+    logger.info('Page capture aborted');
   }
 
   async start(bitrate: number, captureId: string): Promise<void> {
     this.sink?.dispose();
     this.sink = new ChunkSink(captureId);
-    this.sink.listen('EL_');
-    postToPage({ type: 'EL_START', bitrate, captureId });
+    this.sink.listen(this.prefix);
+    postToPage({ type: `${this.prefix}START`, bitrate, captureId });
     try {
       const reply = await waitForReply<{ ok: boolean; error?: string; crossOrigin?: boolean }>(
-        'EL_STARTED',
+        `${this.prefix}STARTED`,
         10_000,
         captureId,
       );
@@ -139,12 +144,12 @@ export class MediaElementRecorder implements IRecorder {
     }
     this.recording = true;
     this.installErrorListener();
-    logger.info('Media element capture started, bitrate:', bitrate);
+    logger.info('Page capture started, bitrate:', bitrate);
   }
 
   async stop(): Promise<CaptureResult> {
     if (!this.recording) throw new Error('Not recording');
-    postToPage({ type: 'EL_STOP', captureId: this.sink?.captureId });
+    postToPage({ type: `${this.prefix}STOP`, captureId: this.sink?.captureId });
     type StopReply =
       | {
           ok: true;
@@ -158,7 +163,7 @@ export class MediaElementRecorder implements IRecorder {
       | { ok: false; error: string };
     let reply: StopReply;
     try {
-      reply = await waitForReply<StopReply>('EL_STOPPED', 10_000, this.sink?.captureId);
+      reply = await waitForReply<StopReply>(`${this.prefix}STOPPED`, 10_000, this.sink?.captureId);
     } catch (error) {
       this.abort();
       throw error;

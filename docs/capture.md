@@ -9,7 +9,7 @@ strategy needs, and the per-strategy implementation details.
 
 The selection logic lives in `Orchestrator.startRecording`
 (`src/background/Orchestrator.ts`). The actual capture runs in the content
-script (`src/content/index.ts`), which instantiates one of the three recorder
+script (`src/content/index.ts`), which instantiates one of the two recorder
 classes.
 
 ## Strategy order and selection
@@ -17,11 +17,11 @@ classes.
 ```
 startRecording(tabId)
   1. findFrameWithMedia(tabId)              -> a frame with an eligible playing media element?
-        yes -> START_CAPTURE                -> MediaElementRecorder / MediaElementHook
+        yes -> START_CAPTURE                -> PageRecorder / MediaElementHook
   2. media from another site, not readable? -> SecurityError from strategy 1
         yes -> START_MIRROR_CAPTURE         -> MirrorRecorder / MirrorPlayer
   3. for each frame: START_WEBAUDIO_CAPTURE -> probe AudioContext, tap it
-        yes -> WebAudioRecorder
+        yes -> PageRecorder / AudioContextHook
   none -> { ok: false, error: 'No audio source detected ...' }
 ```
 
@@ -61,7 +61,7 @@ start/stop to it directly.
 
 Used when the page plays an `<audio>` or `<video>` element. Two pieces: the
 MAIN-world `MediaElementHook` tracks and captures the element, and the
-ISOLATED-world `MediaElementRecorder` drives it.
+ISOLATED-world `PageRecorder` drives it.
 
 ### Why the MAIN world
 
@@ -91,7 +91,9 @@ any page script runs. It cannot use `browser.*`:
   above, preferring a video, otherwise the most recently tracked eligible element.
   A video without an audio track is not eligible.
   There is no fallback to a paused or muted element if the earlier probe is stale.
-- **Arm + auto-start.** On `EL_ARM` the hook sets an armed flag. Tracked elements,
+- **Arm + auto-start.** On `EL_ARM` the hook captures an element that is already
+  eligible, or sets an armed flag. The Web Audio hook is armed at the same time and
+  the first of the two to fire disarms the other. Tracked elements,
   including detached ones, are observed through `playing` and `volumechange`;
   document `play` events also cover native controls and autoplay. Capture starts
   on the observed element only when it satisfies the same eligibility conditions,
@@ -133,15 +135,16 @@ any page script runs. It cannot use `browser.*`:
   release the captured tracks; cancellation also invalidates a start waiting for
   its first audio track.
 
-### MediaElementRecorder (`src/content/MediaElementRecorder.ts`) — ISOLATED world
+### PageRecorder (`src/content/PageRecorder.ts`) — ISOLATED world
 
-The ISOLATED half the orchestrator drives. Because the element lives in the MAIN
+The ISOLATED half the orchestrator drives, shared by both hooks and told apart by
+a message prefix: `EL_` here, `WA_` for Web Audio. Because the element lives in the MAIN
 world (and may be detached, so unreachable from here), detection and capture both
 happen in the hook; this class just speaks a small `window.postMessage` protocol:
 
 | ISOLATED -> MAIN (`tab-audio-recorder`)            | MAIN -> ISOLATED (`tab-audio-recorder-page`)                    |
 | -------------------------------------------------- | --------------------------------------------------------------- |
-| `EL_PROBE`                                         | `EL_PROBE_RESULT { found, playing }`                            |
+| `EL_PROBE`                                         | `EL_PROBE_RESULT { playing }`                                   |
 | `EL_START { bitrate, captureId }`                  | `EL_STARTED { ok, error? }`                                     |
 | `EL_STOP`                                          | `EL_STOPPED { ok, captureId, chunkCount, mimeType, ... }`       |
 | `EL_ARM { bitrate, captureId }`                    | `EL_ARM_FIRED { ok, captureId, error? }` (on eligible playback) |
@@ -150,9 +153,8 @@ happen in the hook; this class just speaks a small `window.postMessage` protocol
 | `EL_DISARM` / `EL_ABORT` / `EL_UNFOLLOW`           | — (no reply)                                                    |
 | (passive listen)                                   | `EL_ERROR { error }` (spontaneous mid-capture)                  |
 
-- `probe()` (1s timeout) answers the `CHECK_MEDIA` frame check: has the page
-  played any tracked element (`found`), and does one satisfy the playback
-  eligibility conditions (`playing`)? `findFrameWithMedia` gates Strategy 1 on
+- `probe()` (1s timeout) answers the `CHECK_MEDIA` frame check: does a
+  tracked element satisfy the playback eligibility conditions (`playing`)? `findFrameWithMedia` gates Strategy 1 on
   `playing`. If none qualifies, the strategy is skipped without error.
 - `arm()` / `disarm()` / `abort()` send `EL_ARM` / `EL_DISARM` / `EL_ABORT`; a
   passive listener turns the hook's spontaneous `EL_ARM_FIRED` into the recorder
@@ -166,7 +168,7 @@ happen in the hook; this class just speaks a small `window.postMessage` protocol
 
 > The Web Audio hook (Strategy 3) shares this `tab-audio-recorder` /
 > `tab-audio-recorder-page` channel; the two stay apart through distinct message
-> types (`EL_*` here vs `PROBE`/`START`/`STOP` there).
+> types (`EL_*` here vs `WA_*` there).
 > These tags route messages; they do not authenticate the MAIN world against the
 > page's own scripts.
 
@@ -228,25 +230,16 @@ graph. It cannot use `browser.*`. What it does:
 - On `START`, it uses the single eligible context and records the tap's stream
   through the same `PageCapture` as the element hook.
 
-### WebAudioRecorder (`src/content/WebAudioRecorder.ts`) — ISOLATED world
+- On `WA_ARM`, it meters the output of every eligible context every 50 ms and
+  starts when one carries a signal, so a context that is connected but silent does
+  not trigger the recording. The first moments of the sound can be missing.
 
-The ISOLATED-world half that the orchestrator drives. Because it cannot call into
-the MAIN world directly, it speaks a small `window.postMessage` protocol:
+### Driver
 
-| ISOLATED -> MAIN (`tab-audio-recorder`)         | MAIN -> ISOLATED (`tab-audio-recorder-page`)              |
-| ----------------------------------------------- | --------------------------------------------------------- |
-| `PROBE`                                         | `PROBE_RESULT { hasContexts }`                            |
-| `START { bitrate, captureId }`                  | `STARTED { ok, error? }`                                  |
-| `STOP`                                          | `STOPPED { ok, captureId, chunkCount, mimeType, ... }`    |
-| `CHUNK_ACK { captureId, sequence, ok, error? }` | `CHUNK { captureId, sequence, blob, startedAt, endedAt }` |
-| (passive listen)                                | `ERROR { error }` (spontaneous mid-capture)               |
-
-- `probe()` (1s timeout) checks for running contexts with mirrored output
-  connections. With none, the strategy is skipped without error; ambiguity is
-  reported by `start()`.
-- `start()` / `stop()` wait for the matching reply (10s timeout). The shared
-  `ChunkSink` stores ordered chunks during recording; Stop validates the session
-  ID and drains the sink before returning completion metadata.
+The same `PageRecorder` drives this hook, with the `WA_` prefix: `WA_PROBE`,
+`WA_START`, `WA_STOP`, `WA_ARM`, `WA_DISARM`, `WA_ABORT` and `WA_CHUNK_ACK`. If the
+probe finds no running context with output connections, the strategy is skipped
+without error.
 
 ## Capture output
 
